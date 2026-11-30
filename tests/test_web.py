@@ -320,7 +320,7 @@ class WebServerTests(unittest.TestCase):
         sh_text = sh_bytes.decode("utf-8")
         self.assertNotIn(r"media_grab\.\(", sh_text)
         self.assertIn("stop_existing", sh_text)
-        self.assertIn("ensure_wake_lock", sh_text)
+        self.assertNotIn("termux-wake-lock", sh_text)
 
     def test_thumb_cache_and_winning_host_promotion(self):
         fake_result = ExtractResult(

@@ -933,7 +933,6 @@ def serve(
     )
     srv = ReusableThreadingHTTPServer((host, port), make_handler(state))
     state.server = srv
-    android.wake_lock()
 
     with state._lock:
         state._last_prewarm = time.monotonic()
@@ -974,7 +973,6 @@ def serve(
         print("\n[media-grab] 已停止服务。")
     finally:
         srv.server_close()
-        android.wake_unlock()
 
 
 def main(argv: List[str] | None = None) -> int:
