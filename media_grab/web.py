@@ -260,7 +260,7 @@ def _save_web_config(updates: Dict[str, Any], config_dir: Optional[Path] = None)
     cfg_dir = config_dir or Path(os.environ.get("MEDIA_GRAB_CONFIG_DIR", str(DEFAULT_CONFIG_DIR)))
     cfg_file = cfg_dir / "config.json"
     raw = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.is_file() else {}
-    for key in ("douyin_cookie", "xhs_cookie"):
+    for key in ("douyin_cookie", "xhs_cookie", "bilibili_cookie"):
         if key in updates:
             raw[key] = str(updates[key] or "").strip()
     if "save_live_photo_video" in updates:
@@ -326,6 +326,12 @@ def _prewarm_extractors(config_dir: Optional[Path] = None) -> None:
         from .extractors.xiaohongshu import prewarm as _prewarm_xhs
 
         _prewarm_xhs(cfg)
+    except Exception:
+        pass
+    try:
+        from .extractors.bilibili import prewarm as _prewarm_bilibili
+
+        _prewarm_bilibili(cfg)
     except Exception:
         pass
 
@@ -568,6 +574,7 @@ def make_handler(state: WebAppState):
                     {
                         "douyin_cookie_set": bool(cfg.douyin_cookie or cfg.cookies_by_domain),
                         "xhs_cookie_set": bool(cfg.xhs_cookie or cfg.cookies_by_domain),
+                        "bilibili_cookie_set": bool(cfg.bilibili_cookie or cfg.cookies_by_domain),
                         "save_live_photo_video": cfg.save_live_photo_video,
                         "can_shutdown": state.can_shutdown,
                         "output_dir": str(cfg.output_dir),

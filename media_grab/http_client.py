@@ -625,6 +625,9 @@ class HttpClient:
         if host.endswith("xiaohongshu.com") or host.endswith("xhslink.com") or host.endswith("xhslink.cn"):
             if self.config.xhs_cookie:
                 return self.config.xhs_cookie
+        if host.endswith("bilibili.com") or host.endswith("b23.tv") or host.endswith("bili2233.cn"):
+            if self.config.bilibili_cookie:
+                return self.config.bilibili_cookie
 
         matched = []
         for dom, pair in self.config.cookies_by_domain.items():
@@ -801,13 +804,18 @@ class HttpClient:
                 if head.lstrip().startswith((b"<html", b"<!DOCTYPE", b"<!doctype", b"{")):
                     raise HttpError("返回了网页或 JSON 而非媒体文件")
                 ext = guess_ext_from_bytes(head, ct, default=default_ext)
-                if expected_prefix == "image" and ext in (".mp4", ".mov"):
+                if expected_prefix == "image" and ext in (".mp4", ".mov", ".webm"):
                     raise HttpError("预期图片但返回了视频流")
-                if expected_prefix == "video" and ext not in (".mp4", ".mov"):
+                if expected_prefix == "video" and ext not in (".mp4", ".mov", ".webm"):
                     raise HttpError(f"预期视频但收到 {ext}")
 
             if not ct:
-                ct = "video/mp4" if ext in (".mp4", ".mov") else f"image/{ext.lstrip('.')}"
+                if ext == ".webm":
+                    ct = "video/webm"
+                elif ext in (".mp4", ".mov"):
+                    ct = "video/mp4"
+                else:
+                    ct = f"image/{ext.lstrip('.')}"
 
             return MediaStream(
                 resp=resp,

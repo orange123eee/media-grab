@@ -4,5 +4,6 @@
   "max_workers": 4,
   "save_live_photo_video": true,
   "douyin_cookie": "",
-  "xhs_cookie": ""
+  "xhs_cookie": "",
+  "bilibili_cookie": ""
 }

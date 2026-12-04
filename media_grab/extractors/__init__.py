@@ -36,7 +36,7 @@ class ExtractResult:
 
 
 def extract(url: str, client: HttpClient, config: Config) -> ExtractResult:
-    """Route URL to the matching platform extractor."""
+    """Route URL to the matching platform extractor, falling back to the generic extractor."""
     platform = detect_platform(url)
     if platform == "douyin":
         from .douyin import extract_douyin
@@ -46,8 +46,14 @@ def extract(url: str, client: HttpClient, config: Config) -> ExtractResult:
         from .xiaohongshu import extract_xiaohongshu
 
         return extract_xiaohongshu(url, client, config)
+    if platform == "bilibili":
+        from .bilibili import extract_bilibili
+
+        return extract_bilibili(url, client, config)
     if platform == "x":
         from .x import extract_x
 
         return extract_x(url, client, config)
-    raise ExtractionError(f"暂不支持该链接所属平台: {url}")
+    from .generic import extract_generic
+
+    return extract_generic(url, client, config)

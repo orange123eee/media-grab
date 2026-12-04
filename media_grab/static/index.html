@@ -7,7 +7,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <link rel="manifest" href="/manifest.json">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
-<title>无水印提取 · 抖音 / 小红书 / X</title>
+<title>无水印提取 · 抖音 / 小红书 / B站 / X / 通用网页</title>
 <style>
   :root {
     color-scheme: dark;
@@ -30,7 +30,9 @@
   }
   body[data-plat="dy"] { --plat-glow: rgba(37, 244, 238, 0.22); --plat-ring: rgba(37, 244, 238, 0.28); }
   body[data-plat="xhs"] { --plat-glow: rgba(255, 45, 85, 0.22); --plat-ring: rgba(255, 92, 122, 0.28); }
+  body[data-plat="bili"] { --plat-glow: rgba(251, 114, 153, 0.22); --plat-ring: rgba(251, 114, 153, 0.28); }
   body[data-plat="x"] { --plat-glow: rgba(203, 213, 225, 0.18); --plat-ring: rgba(226, 232, 240, 0.24); }
+  body[data-plat="web"] { --plat-glow: rgba(56, 189, 248, 0.20); --plat-ring: rgba(56, 189, 248, 0.26); }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { overscroll-behavior-y: contain; }
   body {
@@ -93,7 +95,9 @@
   }
   .pchip.act-dy { background: rgba(37, 244, 238, .15); border-color: rgba(37, 244, 238, .48); color: #84f7f3; transform: translateY(-1px); }
   .pchip.act-xhs { background: rgba(255, 36, 66, .18); border-color: rgba(255, 107, 129, .50); color: #ff8598; transform: translateY(-1px); }
+  .pchip.act-bili { background: rgba(251, 114, 153, .18); border-color: rgba(251, 114, 153, .52); color: #ff94b2; transform: translateY(-1px); }
   .pchip.act-x { background: rgba(255, 255, 255, .15); border-color: rgba(255, 255, 255, .42); color: #f8fafc; transform: translateY(-1px); }
+  .pchip.act-web { background: rgba(56, 189, 248, .16); border-color: rgba(56, 189, 248, .48); color: #7dd3fc; transform: translateY(-1px); }
   .pnote { font-size: 11.5px; color: var(--muted); margin-left: auto; opacity: .88; }
   textarea {
     width: 100%; min-height: 92px; border: 1px solid var(--line); background: rgba(7, 10, 16, .92);
@@ -174,7 +178,9 @@
   .badge { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 999px; background: var(--accent-soft); color: #8ac4ff; margin-right: 7px; vertical-align: 1px; letter-spacing: .2px; }
   .badge.xhs { background: rgba(255, 36, 66, .20); color: #ff7086; }
   .badge.dy { background: linear-gradient(135deg, rgba(37, 244, 238, .18), rgba(254, 44, 85, .18)); color: #75f4ef; }
+  .badge.bili { background: rgba(251, 114, 153, .20); color: #ff8fb0; }
   .badge.x { background: rgba(238, 242, 248, .14); color: #f1f5f9; border: 1px solid rgba(255,255,255,.18); }
+  .badge.web { background: rgba(56, 189, 248, .18); color: #7dd3fc; }
   .title { font-weight: 600; font-size: 15.5px; line-height: 1.45; word-break: break-word; }
   .author { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
   .acts { display: flex; gap: 8px; margin: 10px 0 14px; flex-wrap: wrap; }
@@ -429,10 +435,12 @@
     <div class="plats">
       <span class="pchip" id="pc-dy">抖音</span>
       <span class="pchip" id="pc-xhs">小红书</span>
+      <span class="pchip" id="pc-bili">B站</span>
       <span class="pchip" id="pc-x">X (Twitter)</span>
+      <span class="pchip" id="pc-web">通用网页</span>
       <span class="pnote">直链 · 原图 · 实况</span>
     </div>
-    <textarea id="inp" placeholder="粘贴抖音 / 小红书 / X 分享文案或链接（自动过滤中文口令，粘贴即解析）"></textarea>
+    <textarea id="inp" placeholder="粘贴抖音 / 小红书 / B站 / X 或任意网页视频链接（自动过滤口令，粘贴即解析）"></textarea>
     <div class="detect" id="detectBar">
       <span class="detect-txt" id="detectTxt"></span>
       <button type="button" class="detect-btn" id="trimUrlBtn" style="display:none">仅留纯链接</button>
@@ -496,6 +504,10 @@
     <div class="field">
       <label><span>抖音 Cookie</span><b id="dySt">未配置</b></label>
       <textarea id="dyCk" placeholder="粘贴抖音 Cookie 字符串（需要清空请点下方清空按钮）"></textarea>
+    </div>
+    <div class="field">
+      <label><span>B站 Cookie（可选 · 解锁 1080P）</span><b id="biliSt">未配置</b></label>
+      <textarea id="biliCk" placeholder="不填也可直接提取 720P；填 SESSDATA 或完整 Cookie 可解锁 1080P"></textarea>
     </div>
     <label class="chk">
       <span>同时提取图集里的实况照片短视频</span>
@@ -615,15 +627,30 @@ function haptic(ms = 8) {
 }
 
 function platName(p) {
-  return p === 'douyin' ? '抖音' : (p === 'xiaohongshu' ? '小红书' : (p === 'x' ? 'X' : p));
+  if (p === 'douyin') return '抖音';
+  if (p === 'xiaohongshu') return '小红书';
+  if (p === 'bilibili') return 'B站';
+  if (p === 'x') return 'X';
+  if (p === 'generic' || p === 'web') return '通用网页';
+  return p || '网页';
 }
 
 function platBadge(p) {
-  return p === 'xiaohongshu' ? 'xhs' : (p === 'douyin' ? 'dy' : (p === 'x' ? 'x' : ''));
+  if (p === 'xiaohongshu') return 'xhs';
+  if (p === 'douyin') return 'dy';
+  if (p === 'bilibili') return 'bili';
+  if (p === 'x') return 'x';
+  if (p === 'generic' || p === 'web') return 'web';
+  return '';
 }
 
 function platShortCode(p) {
-  return p === 'douyin' ? 'dy' : (p === 'xiaohongshu' ? 'xhs' : (p === 'x' ? 'x' : ''));
+  if (p === 'douyin') return 'dy';
+  if (p === 'xiaohongshu') return 'xhs';
+  if (p === 'bilibili') return 'bili';
+  if (p === 'x') return 'x';
+  if (p === 'generic' || p === 'web') return 'web';
+  return '';
 }
 
 function hideDock() {
@@ -663,7 +690,7 @@ function clientExtractUrl(text) {
   const m = String(text || '').match(/https?:\/\/[A-Za-z0-9\-._~:\/?#[\]@!$&'()*+,;=%]+/g);
   if (!m) return null;
   const cleaned = m.map(u => u.replace(/[.,;:!?)"']+$/, '')).filter(Boolean);
-  const prio = ['douyin.com', 'iesdouyin.com', 'xhslink.com', 'xhslink.cn', 'xiaohongshu.com', 'x.com', 'twitter.com', 'fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 't.co'];
+  const prio = ['douyin.com', 'iesdouyin.com', 'xhslink.com', 'xhslink.cn', 'xiaohongshu.com', 'b23.tv', 'bilibili.com', 'bili2233.cn', 'x.com', 'twitter.com', 'fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 't.co'];
   for (const u of cleaned) {
     try {
       const h = new URL(u).hostname.toLowerCase();
@@ -675,7 +702,7 @@ function clientExtractUrl(text) {
 }
 
 function setPlatChip(code) {
-  ['dy', 'xhs', 'x'].forEach(k => {
+  ['dy', 'xhs', 'bili', 'x', 'web'].forEach(k => {
     const el = $('pc-' + k);
     if (!el) return;
     el.className = 'pchip' + (code === k ? ' act-' + k : '');
@@ -704,10 +731,11 @@ function updateDetectBar() {
     setPlatChip('');
     return;
   }
-  let plat = '链接';
-  let chipCode = '';
+  let plat = '通用网页';
+  let chipCode = 'web';
   if (found.host.includes('douyin')) { plat = '抖音'; chipCode = 'dy'; }
   else if (found.host.includes('xhs') || found.host.includes('xiaohongshu')) { plat = '小红书'; chipCode = 'xhs'; }
+  else if (found.host === 'b23.tv' || found.host.endsWith('.b23.tv') || found.host.includes('bilibili.com') || found.host.includes('bili2233.cn')) { plat = 'B站'; chipCode = 'bili'; }
   else if (found.host === 'x.com' || found.host.endsWith('.x.com') || found.host.includes('twitter') || found.host.includes('fixupx') || found.host === 't.co') { plat = 'X'; chipCode = 'x'; }
   setPlatChip(chipCode);
   bar.className = 'detect show';
@@ -816,7 +844,7 @@ $('clrHistBtn').addEventListener('click', () => {
 
 async function runExtract(text) {
   const val = (text != null ? text : $('inp').value).trim();
-  if (!val) { showErr('请先粘贴抖音、小红书或 X 分享链接'); return; }
+  if (!val) { showErr('请先粘贴抖音、小红书、B站、X 或任意网页链接'); return; }
   if (busy) return;
   busy = true;
   showErr('');
@@ -1685,7 +1713,7 @@ $('pasteBtn').addEventListener('click', async () => {
         runExtract(txt.trim());
         return;
       }
-      setHint('剪贴板是空的，请先在抖音、小红书或 X 复制链接。');
+      setHint('剪贴板是空的，请先复制需要提取的视频或网页链接。');
       showToast('剪贴板是空的');
       return;
     }
@@ -1716,6 +1744,10 @@ async function refreshCfgStatus(fast = false) {
     $('xhsSt').className = c.xhs_cookie_set ? '' : 'off';
     $('dySt').textContent = c.douyin_cookie_set ? '已配置' : '未配置';
     $('dySt').className = c.douyin_cookie_set ? '' : 'off';
+    if ($('biliSt')) {
+      $('biliSt').textContent = c.bilibili_cookie_set ? '已配置' : '未配置';
+      $('biliSt').className = c.bilibili_cookie_set ? '' : 'off';
+    }
     $('liveChk').checked = !!c.save_live_photo_video;
     $('stopBtn').style.display = c.can_shutdown ? '' : 'none';
     manualStopped = false;
@@ -1831,9 +1863,11 @@ $('saveCfgBtn').addEventListener('click', async () => {
   const payload = { save_live_photo_video: $('liveChk').checked };
   if ($('xhsCk').value.trim()) payload.xhs_cookie = $('xhsCk').value.trim();
   if ($('dyCk').value.trim()) payload.douyin_cookie = $('dyCk').value.trim();
+  if ($('biliCk') && $('biliCk').value.trim()) payload.bilibili_cookie = $('biliCk').value.trim();
   await fetchJsonWithRetry('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) }, 8000, 1);
   $('xhsCk').value = '';
   $('dyCk').value = '';
+  if ($('biliCk')) $('biliCk').value = '';
   await refreshCfgStatus();
   closeCfg();
   setHint('设置已保存。');
@@ -1841,9 +1875,10 @@ $('saveCfgBtn').addEventListener('click', async () => {
 });
 
 $('clrCkBtn').addEventListener('click', async () => {
-  await fetchJsonWithRetry('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ xhs_cookie: '', douyin_cookie: '' }) }, 8000, 1);
+  await fetchJsonWithRetry('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ xhs_cookie: '', douyin_cookie: '', bilibili_cookie: '' }) }, 8000, 1);
   $('xhsCk').value = '';
   $('dyCk').value = '';
+  if ($('biliCk')) $('biliCk').value = '';
   await refreshCfgStatus();
   setHint('已清空保存的 Cookie。');
   showToast('已清空 Cookie');

@@ -16,6 +16,9 @@ PRIORITY_HOSTS = (
     "xhslink.cn",
     "xiaohongshu.com",
     "xhscdn.com",
+    "b23.tv",
+    "bilibili.com",
+    "bili2233.cn",
     "x.com",
     "twitter.com",
     "fxtwitter.com",
@@ -51,6 +54,8 @@ def detect_platform(url: str) -> Optional[str]:
         return "douyin"
     if any(host == d or host.endswith("." + d) for d in ("xhslink.com", "xhslink.cn", "xiaohongshu.com")):
         return "xiaohongshu"
+    if any(host == d or host.endswith("." + d) for d in ("bilibili.com", "b23.tv", "bili2233.cn")):
+        return "bilibili"
     if any(
         host == d or host.endswith("." + d)
         for d in ("x.com", "twitter.com", "t.co", "fxtwitter.com", "vxtwitter.com", "fixupx.com")
@@ -178,6 +183,8 @@ def guess_ext_from_bytes(head: bytes, content_type: str = "", default: str = ".b
         if brand == b"qt  ":
             return ".mov"
         return ".mp4"
+    if head.startswith(b"\x1a\x45\xdf\xa3"):
+        return ".webm"
 
     ct = (content_type or "").split(";")[0].strip().lower()
     mapping = {
@@ -188,7 +195,9 @@ def guess_ext_from_bytes(head: bytes, content_type: str = "", default: str = ".b
         "image/heic": ".heic",
         "image/gif": ".gif",
         "video/mp4": ".mp4",
+        "video/x-m4v": ".mp4",
         "video/quicktime": ".mov",
+        "video/webm": ".webm",
     }
     return mapping.get(ct, default)
 

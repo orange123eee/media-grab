@@ -26,12 +26,17 @@ def _build_stem(platform: str, title: str, item_id: str, index: int, total: int,
 
 
 def save_cookie_to_config(platform: str, cookie_value: str, config_dir: Path | None = None) -> Path:
-    """Persist a cookie string for douyin or xhs into config.json."""
+    """Persist a cookie string for douyin, xhs, or bilibili into config.json."""
     load_config(config_dir)
     cfg_dir = config_dir or Path(os.environ.get("MEDIA_GRAB_CONFIG_DIR", str(DEFAULT_CONFIG_DIR)))
     cfg_file = cfg_dir / "config.json"
     data = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.is_file() else {}
-    key = "douyin_cookie" if platform == "douyin" else "xhs_cookie"
+    key_map = {
+        "douyin": "douyin_cookie",
+        "xhs": "xhs_cookie",
+        "bilibili": "bilibili_cookie",
+    }
+    key = key_map.get(platform, "xhs_cookie")
     data[key] = cookie_value.strip()
     cfg_dir.mkdir(parents=True, exist_ok=True)
     cfg_file.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -101,11 +106,11 @@ def run_grab(raw_input: str) -> Tuple[bool, str]:
 
 
 def main(argv: List[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="提取抖音/小红书无水印最高画质视频和图片")
+    parser = argparse.ArgumentParser(description="提取抖音/小红书/B站/X/通用网页的无水印高清视频和图片")
     parser.add_argument("input", nargs="?", help="分享文案或链接")
     parser.add_argument("--clipboard", action="store_true", help="从安卓剪贴板读取分享文案/链接")
     parser.add_argument("--no-notify", action="store_true", help="不发送 Termux 通知")
-    parser.add_argument("--save-cookie", choices=["douyin", "xhs"], help="从剪贴板读取并保存指定平台的 Cookie")
+    parser.add_argument("--save-cookie", choices=["douyin", "xhs", "bilibili"], help="从剪贴板读取并保存指定平台的 Cookie")
     parser.add_argument("--cookie-value", help="配合 --save-cookie 直接传入 Cookie 字符串")
     args = parser.parse_args(argv)
 
@@ -129,7 +134,7 @@ def main(argv: List[str] | None = None) -> int:
             raw = ""
 
     if not raw.strip():
-        msg = "未收到链接，剪贴板也为空。请先复制抖音/小红书分享链接，或通过系统「分享 → Termux」传入。"
+        msg = "未收到链接，剪贴板也为空。请先复制抖音/小红书/B站/网页链接，或通过系统「分享 → Termux」传入。"
         print(f"[media-grab] {msg}", file=sys.stderr)
         if not args.no_notify:
             android.notify("提取失败", msg)

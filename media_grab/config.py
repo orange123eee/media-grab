@@ -22,6 +22,7 @@ class Config:
     save_live_photo_video: bool = True
     douyin_cookie: str = ""
     xhs_cookie: str = ""
+    bilibili_cookie: str = ""
     cookies_by_domain: Dict[str, str] = field(default_factory=dict)
 
 
@@ -71,6 +72,7 @@ def load_config(config_dir: Path | None = None) -> Config:
                 "save_live_photo_video": True,
                 "douyin_cookie": "",
                 "xhs_cookie": "",
+                "bilibili_cookie": "",
             }
             cfg_file.write_text(json.dumps(template, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         except OSError:
@@ -80,7 +82,7 @@ def load_config(config_dir: Path | None = None) -> Config:
     out_dir = Path(os.path.expanduser(out_str))
 
     cookies_by_domain: Dict[str, str] = {}
-    for name in ("cookies.txt", "douyin_cookies.txt", "xhs_cookies.txt"):
+    for name in ("cookies.txt", "douyin_cookies.txt", "xhs_cookies.txt", "bilibili_cookies.txt"):
         cookies_by_domain.update(_parse_netscape_cookies(cfg_dir / name))
 
     return Config(
@@ -90,5 +92,6 @@ def load_config(config_dir: Path | None = None) -> Config:
         save_live_photo_video=bool(raw.get("save_live_photo_video", True)),
         douyin_cookie=str(raw.get("douyin_cookie", "")).strip(),
         xhs_cookie=str(raw.get("xhs_cookie", "")).strip(),
+        bilibili_cookie=str(raw.get("bilibili_cookie", "")).strip(),
         cookies_by_domain=cookies_by_domain,
     )
