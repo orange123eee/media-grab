@@ -270,12 +270,127 @@ def _save_web_config(updates: Dict[str, Any], config_dir: Optional[Path] = None)
     return load_config(cfg_dir)
 
 
+@dataclass
+class SaveTask:
+    task_id: str
+    job_id: str
+    total: int
+    status: str = "running"  # "running" | "done" | "error"
+    completed: int = 0
+    saved: int = 0
+    bytes_done: int = 0
+    bytes_total: int = 0
+    started_at: float = field(default_factory=time.monotonic)
+    finished_at: float = 0.0
+    dir_name: str = ""
+    errors: List[str] = field(default_factory=list)
+    error: str = ""
+    _per_asset: Dict[str, Tuple[int, int]] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        elapsed = max(0.05, (self.finished_at or time.monotonic()) - self.started_at)
+        speed_bps = int(self.bytes_done / elapsed) if self.bytes_done > 0 else 0
+        return {
+            "ok": self.status != "error",
+            "task_id": self.task_id,
+            "status": self.status,
+            "completed": self.completed,
+            "total": self.total,
+            "saved": self.saved,
+            "bytes_done": self.bytes_done,
+            "bytes_total": self.bytes_total,
+            "speed_bps": speed_bps,
+            "dir": self.dir_name,
+            "errors": list(self.errors),
+            "error": self.error,
+        }
+
+
+class SaveTaskStore:
+    """Thread-safe bounded registry tracking async save-to-gallery progress."""
+
+    def __init__(self, max_tasks: int = 24):
+        self.max_tasks = max_tasks
+        self._lock = threading.Lock()
+        self._tasks: OrderedDict[str, SaveTask] = OrderedDict()
+
+    def create(self, job_id: str, total: int) -> SaveTask:
+        task_id = secrets.token_urlsafe(9)
+        task = SaveTask(task_id=task_id, job_id=job_id, total=total)
+        with self._lock:
+            self._tasks[task_id] = task
+            while len(self._tasks) > self.max_tasks:
+                self._tasks.popitem(last=False)
+        return task
+
+    def update_progress(self, task_id: str, asset_id: str, done: int, total: Optional[int]) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task or task.status != "running":
+                return
+            prev_done, prev_tot = task._per_asset.get(asset_id, (0, 0))
+            new_done = max(prev_done, max(0, int(done)))
+            new_tot = max(prev_tot, int(total)) if (total is not None and total > 0) else prev_tot
+            task._per_asset[asset_id] = (new_done, new_tot)
+            task.bytes_done = sum(v[0] for v in task._per_asset.values())
+            task.bytes_total = sum(v[1] for v in task._per_asset.values())
+
+    def mark_asset_done(self, task_id: str, asset_id: str, ok: bool, final_size: int = 0) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return
+            task.completed += 1
+            if ok:
+                task.saved += 1
+                if final_size > 0:
+                    prev_done, prev_tot = task._per_asset.get(asset_id, (0, 0))
+                    task._per_asset[asset_id] = (max(prev_done, final_size), max(prev_tot, final_size))
+                    task.bytes_done = sum(v[0] for v in task._per_asset.values())
+                    task.bytes_total = sum(v[1] for v in task._per_asset.values())
+
+    def finish(self, task_id: str, saved_count: int, dir_name: str, errors: List[str]) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return
+            task.saved = saved_count
+            task.dir_name = dir_name
+            task.errors = list(errors)
+            task.finished_at = time.monotonic()
+            if saved_count > 0:
+                task.status = "done"
+            else:
+                task.status = "error"
+                task.error = "; ".join(errors) or "保存失败"
+
+    def fail(self, task_id: str, message: str) -> None:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            if not task:
+                return
+            task.status = "error"
+            task.error = message or "保存失败"
+            task.finished_at = time.monotonic()
+
+    def get_dict(self, task_id: str) -> Optional[Dict[str, Any]]:
+        with self._lock:
+            task = self._tasks.get(task_id)
+            return task.to_dict() if task else None
+
+    def clear(self) -> None:
+        with self._lock:
+            self._tasks.clear()
+
+
 def _save_job_to_output(
     job: StoredJob,
     store: JobStore,
     client: HttpClient,
     config: Config,
     target_assets: Optional[List[StoredAsset]] = None,
+    on_asset_progress: Optional[Any] = None,
+    on_asset_done: Optional[Any] = None,
 ) -> Tuple[List[Path], List[str]]:
     assets = list(job.assets) if target_assets is None else list(target_assets)
     saved: List[Path] = []
@@ -283,15 +398,22 @@ def _save_job_to_output(
 
     def _dl(sa: StoredAsset) -> Path:
         expected = "video" if sa.asset.kind in ("video", "live_video") else "image"
-        return client.download_candidates(
-            store.candidate_urls_for(sa),
-            dest_dir=config.output_dir,
-            stem=sa.stem,
-            default_ext=sa.asset.default_ext,
-            expected_prefix=expected,
-            headers=sa.asset.headers,
-            mobile=sa.asset.mobile,
-        )
+        cb = (lambda done, tot, aid=sa.asset_id: on_asset_progress(aid, done, tot)) if on_asset_progress else None
+        kwargs: Dict[str, Any] = {
+            "dest_dir": config.output_dir,
+            "stem": sa.stem,
+            "default_ext": sa.asset.default_ext,
+            "expected_prefix": expected,
+            "headers": sa.asset.headers,
+            "mobile": sa.asset.mobile,
+        }
+        if cb is not None:
+            kwargs["on_progress"] = cb
+        try:
+            return client.download_candidates(store.candidate_urls_for(sa), **kwargs)
+        except TypeError:
+            kwargs.pop("on_progress", None)
+            return client.download_candidates(store.candidate_urls_for(sa), **kwargs)
 
     workers = min(config.max_workers, max(1, len(assets)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -299,9 +421,18 @@ def _save_job_to_output(
         for fut in as_completed(futs):
             sa = futs[fut]
             try:
-                saved.append(fut.result())
+                path = fut.result()
+                saved.append(path)
+                if on_asset_done is not None:
+                    try:
+                        fsize = path.stat().st_size if path.exists() else 0
+                    except OSError:
+                        fsize = 0
+                    on_asset_done(sa.asset_id, True, fsize)
             except Exception as e:
                 errors.append(f"第{sa.index}项: {e}")
+                if on_asset_done is not None:
+                    on_asset_done(sa.asset_id, False, 0)
 
     if saved:
         android.scan_media(saved, wait=False)
@@ -414,6 +545,7 @@ class WebAppState:
         self.prefetch_thumbs = prefetch_thumbs
         self.hibernated = False
         self.store = JobStore()
+        self.save_tasks = SaveTaskStore()
         self._lock = threading.Lock()
         self._wake_event = threading.Event()
         self.active_requests = 0
@@ -454,6 +586,7 @@ class WebAppState:
             if self.active_requests > 0:
                 return
             self.store.clear()
+            self.save_tasks.clear()
             self.leave_deadline = None
             self.hibernated = True
             self._wake_event.clear()
@@ -582,6 +715,14 @@ def make_handler(state: WebAppState):
                     close_conn=True,
                 )
                 return
+            if path.startswith("/api/save-status/"):
+                task_id = path[len("/api/save-status/") :]
+                snap = state.save_tasks.get_dict(task_id)
+                if not snap:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "保存任务不存在或已过期"}, close_conn=True)
+                    return
+                self._send_json(HTTPStatus.OK, snap, close_conn=True)
+                return
             if path.startswith("/api/media/"):
                 asset_id = path[len("/api/media/") :]
                 qs = parse_qs(parsed.query)
@@ -663,6 +804,7 @@ def make_handler(state: WebAppState):
                         "item_id": result.item_id,
                         "title": result.title,
                         "author": result.author,
+                        "meta": result.meta or {},
                         "zip_url": f"/api/zip/{job.job_id}",
                         "assets": [
                             {
@@ -693,6 +835,58 @@ def make_handler(state: WebAppState):
                     return
                 _save_web_config(payload, state.config_dir)
                 self._send_json(HTTPStatus.OK, {"ok": True}, close_conn=True)
+                return
+
+            if path.startswith("/api/save-async/"):
+                job_id = path[len("/api/save-async/") :]
+                try:
+                    payload = self._read_json()
+                except Exception:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请求 JSON 格式有误"}, close_conn=True)
+                    return
+                if not isinstance(payload, dict):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请求 JSON 格式有误"}, close_conn=True)
+                    return
+                job = state.store.get_job(job_id)
+                if not job:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "任务不存在或已过期，请重新提取"}, close_conn=True)
+                    return
+                selected_ids: Optional[List[str]] = None
+                if payload.get("asset_ids") is not None:
+                    if not isinstance(payload["asset_ids"], list):
+                        self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "asset_ids 参数必须为数组"}, close_conn=True)
+                        return
+                    selected_ids = [str(x) for x in payload["asset_ids"]]
+                target_assets = _filter_job_assets(job, selected_ids)
+                if not target_assets:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "未选中任何有效文件"}, close_conn=True)
+                    return
+
+                task = state.save_tasks.create(job_id, len(target_assets))
+                cfg, client = state.client()
+
+                def _run_save_worker(t_id=task.task_id, j=job, t_assets=target_assets, c=cfg, cl=client) -> None:
+                    try:
+                        with state.busy():
+                            saved, errs = _save_job_to_output(
+                                j,
+                                state.store,
+                                cl,
+                                c,
+                                target_assets=t_assets,
+                                on_asset_progress=lambda aid, done, tot: state.save_tasks.update_progress(t_id, aid, done, tot),
+                                on_asset_done=lambda aid, ok, sz: state.save_tasks.mark_asset_done(t_id, aid, ok, sz),
+                            )
+                        state.save_tasks.finish(t_id, len(saved), c.output_dir.name, errs)
+                    except Exception as exc:
+                        state.save_tasks.fail(t_id, f"保存异常: {exc}")
+
+                threading.Thread(target=_run_save_worker, daemon=True).start()
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "task_id": task.task_id, "total": len(target_assets)},
+                    close_conn=True,
+                )
                 return
 
             if path.startswith("/api/save/"):

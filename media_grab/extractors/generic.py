@@ -1,5 +1,6 @@
 """Generic webpage and direct media extractor (pure Python stdlib)."""
 
+import base64
 import hashlib
 import html as html_mod
 import ipaddress
@@ -9,26 +10,37 @@ import os
 import re
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urljoin, urlparse
+from urllib.parse import unquote, urljoin, urlparse
 
 from ..config import Config
 from ..http_client import HttpClient, HttpError
-from ..utils import dedupe_keep_order, normalize_http_url
+from ..utils import dedupe_keep_order, guess_ext_from_bytes, normalize_http_url
 from . import ExtractResult, ExtractionError, MediaAsset
 
 logger = logging.getLogger("media_grab.generic")
 
+_MAX_HTML_BYTES = 4 * 1024 * 1024
 _VIDEO_EXTS = (".mp4", ".mov", ".webm", ".m4v")
 _IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic")
 _INLINE_VIDEO_RE = re.compile(
-    r"""(?:https?:)?//[A-Za-z0-9\-._~:/?#@!$&*+=%]+?\.(?:mp4|mov|webm|m4v)(?:[?#][A-Za-z0-9\-._~:/?#@!$&*+=%]*)?""",
+    r"""(?:https?:)?//[A-Za-z0-9\-._~:/@!$&*+=%]+?\.(?:mp4|mov|webm|m4v)(?:[?#][A-Za-z0-9\-._~:/?#@!$&*+=%]*)?""",
     re.IGNORECASE,
 )
 _INLINE_HLS_RE = re.compile(
-    r"""(?:https?:)?//[A-Za-z0-9\-._~:/?#@!$&*+=%]+?\.m3u8(?:[?#][A-Za-z0-9\-._~:/?#@!$&*+=%]*)?""",
+    r"""(?:https?:)?//[A-Za-z0-9\-._~:/@!$&*+=%]+?\.m3u8(?:[?#][A-Za-z0-9\-._~:/?#@!$&*+=%]*)?""",
     re.IGNORECASE,
 )
+_PCT_VIDEO_RE = re.compile(
+    r"""https?%3A%2F%2F[A-Za-z0-9\-._~%]+?\.(?:mp4|mov|webm|m4v)(?:(?:%3F|%23)[A-Za-z0-9\-._~%+]*)?""",
+    re.IGNORECASE,
+)
+_B64_HTTP_RE = re.compile(r"""["'(=](aHR0c[A-Za-z0-9+/=_-]{16,560})["'),;\s<]""")
 _RES_HINT_RE = re.compile(r"(4k|2160|2k|1440|1080|720|540|480|360)", re.IGNORECASE)
+_RES_STRIP_RE = re.compile(
+    r"(?:^|[._\-/])(?:2160p?|1440p?|1080p?|720p?|540p?|480p?|360p?|4k|2k|uhd|fhd|hd|sd|low|high|origin|original|preview|trailer)(?=[._\-/]|$)",
+    re.IGNORECASE,
+)
+_PLAYER_CONFIG_ATTRS = ("data-setup", "data-config", "data-video", "data-options", "data-player")
 _JUNK_URL_RE = re.compile(
     r"(?:favicon|sprite|spacer|pixel|1x1|blank\.(?:mp4|gif|png)|empty\.mp4|doubleclick|googlesyndication|googletagmanager|google-analytics|adsystem|/ads?/|/avatar|/emoji|/icon[_/-]|logo[_.-])",
     re.IGNORECASE,
@@ -124,6 +136,36 @@ def _best_srcset_url(srcset: str, base_url: str) -> str:
     return best_url
 
 
+def _video_group_key(url: str) -> Tuple[str, str]:
+    """Cluster resolution variants of the same clip while separating genuinely distinct videos."""
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower()
+    stem = path.rsplit(".", 1)[0] if "." in path else path
+    norm = _RES_STRIP_RE.sub("", stem)
+    norm = re.sub(r"[._\-/]+", "/", norm).strip("/")
+    return (host, norm or path)
+
+
+def _decode_b64_urls(text: str) -> List[str]:
+    """Safely decode lightweight Base64-wrapped http(s) URLs found in embed players."""
+    out: List[str] = []
+    seen: set = set()
+    for token in _B64_HTTP_RE.findall(text or ""):
+        if token in seen or len(out) >= 12:
+            continue
+        seen.add(token)
+        raw = token.replace("-", "+").replace("_", "/")
+        pad = (-len(raw)) % 4
+        try:
+            decoded = base64.b64decode(raw + ("=" * pad), validate=False).decode("utf-8", errors="ignore").strip()
+        except Exception:
+            continue
+        if decoded.startswith(("http://", "https://")):
+            out.append(decoded)
+    return out
+
+
 class _GenericPageParser(HTMLParser):
     """Lightweight stdlib HTML parser harvesting video, image, meta, iframe, and JSON-LD tags."""
 
@@ -140,12 +182,40 @@ class _GenericPageParser(HTMLParser):
         self._cur_video_urls: List[Tuple[str, str]] = []
         self._cur_video_poster: str = ""
         self.video_groups: List[Tuple[List[Tuple[str, str]], str]] = []
+        self.attr_videos: List[Tuple[str, str]] = []
+        self.link_videos: List[Tuple[str, str]] = []
         self.iframes: List[str] = []
         self.images: List[str] = []
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         t = tag.lower()
         amap = {k.lower(): (v or "") for k, v in attrs}
+
+        if t == "base":
+            bh = _resolve_media_url(amap.get("href", ""), self.base_url)
+            if bh:
+                self.base_url = bh
+            return
+
+        for pattr in _PLAYER_CONFIG_ATTRS:
+            val = amap.get(pattr, "")
+            if not val:
+                continue
+            un = val.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+            for m in _INLINE_VIDEO_RE.findall(un):
+                ru = _resolve_media_url(m, self.base_url)
+                if ru and not _JUNK_URL_RE.search(ru):
+                    self.attr_videos.append((ru, pattr))
+            if un.startswith(("http://", "https://", "//", "/")) and _url_path_ext(un) in _VIDEO_EXTS:
+                ru = _resolve_media_url(un, self.base_url)
+                if ru and not _JUNK_URL_RE.search(ru):
+                    self.attr_videos.append((ru, pattr))
+
+        if t == "a":
+            href = _resolve_media_url(amap.get("href", ""), self.base_url)
+            if href and _url_path_ext(href) in _VIDEO_EXTS and not _JUNK_URL_RE.search(href):
+                self.link_videos.append((href, amap.get("title", "")))
+            return
 
         if t == "title":
             self._in_title = True
@@ -407,13 +477,16 @@ def _parse_generic_html_full(html: str, page_url: str) -> Tuple[Optional[Extract
     if meta_video_pairs:
         _add_video_group(meta_video_pairs)
 
-    # 3. JSON-LD VideoObject.contentUrl
+    # 3. JSON-LD VideoObject.contentUrl & player data-* attributes
     if ld_videos:
         _add_video_group(ld_videos)
+    if parser.attr_videos:
+        _add_video_group(parser.attr_videos)
 
-    # 4. Inline script / JSON escaped direct video URLs
+    # 4. Inline script / JSON escaped, percent-encoded, Base64-wrapped, and <a href> video URLs
     unescaped = (
         (html or "")
+        .replace("\\\\/", "/")
         .replace("\\/", "/")
         .replace("\\u0026", "&")
         .replace("\\u002F", "/")
@@ -424,13 +497,30 @@ def _parse_generic_html_full(html: str, page_url: str) -> Tuple[Optional[Extract
         saw_hls = True
 
     if not assets:
-        inline_found: List[Tuple[str, str]] = []
+        inline_found: List[Tuple[str, str]] = list(parser.link_videos)
         for m in _INLINE_VIDEO_RE.findall(unescaped):
             ru = _resolve_media_url(m.rstrip("\\\"'),]"), page_url)
             if ru and not _JUNK_URL_RE.search(ru):
                 inline_found.append((ru, ""))
+        for pm in _PCT_VIDEO_RE.findall(html or ""):
+            ru = _resolve_media_url(unquote(pm), page_url)
+            if ru and not _JUNK_URL_RE.search(ru):
+                inline_found.append((ru, ""))
+        for b64_u in _decode_b64_urls(html or ""):
+            if _INLINE_HLS_RE.search(b64_u):
+                saw_hls = True
+            for m in _INLINE_VIDEO_RE.findall(b64_u):
+                ru = _resolve_media_url(m, page_url)
+                if ru and not _JUNK_URL_RE.search(ru):
+                    inline_found.append((ru, ""))
         if inline_found:
-            _add_video_group(inline_found)
+            # Cluster resolution variants of the same video together, while keeping distinct clips separate.
+            clusters: Dict[Tuple[str, str], List[Tuple[str, str]]] = {}
+            for pair in inline_found:
+                key = _video_group_key(pair[0])
+                clusters.setdefault(key, []).append(pair)
+            for group_pairs in list(clusters.values())[:8]:
+                _add_video_group(group_pairs)
 
     if assets:
         return (
@@ -506,6 +596,49 @@ def _direct_media_result(url: str, kind: str, ext: str, content_type: str = "") 
     )
 
 
+def _safe_get(
+    client: HttpClient,
+    url: str,
+    headers: Optional[Dict[str, str]] = None,
+    mobile: bool = False,
+    timeout: int = 12,
+):
+    """Fetch page with bounded body size and early-stop for binary media streams."""
+    try:
+        return client.get(
+            url,
+            headers=headers,
+            mobile=mobile,
+            follow_redirects=True,
+            timeout=timeout,
+            max_bytes=_MAX_HTML_BYTES,
+            skip_media_body=True,
+        )
+    except TypeError:
+        try:
+            return client.get(url, headers=headers, mobile=mobile, follow_redirects=True, timeout=timeout)
+        except TypeError:
+            return client.get(url, headers=headers, mobile=mobile, follow_redirects=True)
+
+
+def _detect_direct_media_response(resp: Any, final_url: str) -> Optional[ExtractResult]:
+    """Identify direct video/image responses by Content-Type or magic bytes (octet-stream)."""
+    ct = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if ct.startswith("video/"):
+        ext = ".webm" if "webm" in ct else (".mov" if "quicktime" in ct else ".mp4")
+        return _direct_media_result(final_url, "video", ext, ct)
+    if ct.startswith("image/") and "svg" not in ct:
+        ext_map = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "image/heic": ".heic"}
+        return _direct_media_result(final_url, "image", ext_map.get(ct, ".jpg"), ct)
+    if ct in ("application/octet-stream", "binary/octet-stream") and resp.body:
+        ext = guess_ext_from_bytes(resp.body[:64], ct, default="")
+        if ext in _VIDEO_EXTS:
+            return _direct_media_result(final_url, "video", ext, ct)
+        if ext in _IMAGE_EXTS:
+            return _direct_media_result(final_url, "image", ext, ct)
+    return None
+
+
 def extract_generic(url: str, client: HttpClient, config: Config) -> ExtractResult:
     """Extract direct videos or images from an arbitrary http(s) webpage or media URL."""
     _configure_log_from_env()
@@ -537,22 +670,16 @@ def extract_generic(url: str, client: HttpClient, config: Config) -> ExtractResu
 
     timeout = min(max(6, int(config.timeout)), 15)
     try:
-        resp = client.get(target, mobile=False, follow_redirects=True, timeout=timeout)
-    except TypeError:
-        resp = client.get(target, mobile=False, follow_redirects=True)
+        resp = _safe_get(client, target, mobile=False, timeout=timeout)
     except HttpError as exc:
         raise ExtractionError(f"无法访问目标网页: {exc}") from exc
 
-    ct = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
     final_url = resp.url or target
     if _is_loopback_host(final_url):
         raise ExtractionError("出于安全限制，不允许提取本机回环地址。")
-    if ct.startswith("video/"):
-        ext = ".webm" if "webm" in ct else (".mov" if "quicktime" in ct else ".mp4")
-        return _direct_media_result(final_url, "video", ext, ct)
-    if ct.startswith("image/") and "svg" not in ct:
-        ext_map = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "image/heic": ".heic"}
-        return _direct_media_result(final_url, "image", ext_map.get(ct, ".jpg"), ct)
+    direct = _detect_direct_media_response(resp, final_url)
+    if direct is not None:
+        return direct
 
     html = resp.text()
     res, embeds, saw_hls, outer_title = _parse_generic_html_full(html, final_url)
@@ -566,18 +693,16 @@ def extract_generic(url: str, client: HttpClient, config: Config) -> ExtractResu
         if embed_url == final_url or _is_loopback_host(embed_url):
             continue
         try:
-            try:
-                eresp = client.get(embed_url, headers={"Referer": final_url}, mobile=False, follow_redirects=True, timeout=min(timeout, 8))
-            except TypeError:
-                eresp = client.get(embed_url, headers={"Referer": final_url}, mobile=False, follow_redirects=True)
-            ect = (eresp.headers.get("content-type") or "").split(";")[0].strip().lower()
-            if ect.startswith("video/"):
-                ext = ".webm" if "webm" in ect else ".mp4"
-                dres = _direct_media_result(eresp.url or embed_url, "video", ext, ect)
+            eresp = _safe_get(client, embed_url, headers={"Referer": final_url}, mobile=False, timeout=min(timeout, 8))
+            efinal = eresp.url or embed_url
+            if _is_loopback_host(efinal):
+                continue
+            edirect = _detect_direct_media_response(eresp, efinal)
+            if edirect is not None and any(a.kind == "video" for a in edirect.assets):
                 if outer_title:
-                    dres.title = outer_title
-                return dres
-            eres, _, ehls = parse_generic_html(eresp.text(), eresp.url or embed_url)
+                    edirect.title = outer_title
+                return edirect
+            eres, _, ehls = parse_generic_html(eresp.text(), efinal)
             saw_hls = saw_hls or ehls
             if eres and any(a.kind == "video" for a in eres.assets):
                 if outer_title:
@@ -592,17 +717,19 @@ def extract_generic(url: str, client: HttpClient, config: Config) -> ExtractResu
     # Mobile UA fallback when desktop HTML yielded no video (some sites only serve direct MP4 on mobile H5).
     if best_fallback is None or not any(a.kind == "video" for a in best_fallback.assets):
         try:
-            try:
-                mresp = client.get(target, mobile=True, follow_redirects=True, timeout=min(timeout, 8))
-            except TypeError:
-                mresp = client.get(target, mobile=True, follow_redirects=True)
+            mresp = _safe_get(client, target, mobile=True, timeout=min(timeout, 8))
             mfinal = mresp.url or target
             if not _is_loopback_host(mfinal):
+                mdirect = _detect_direct_media_response(mresp, mfinal)
+                if mdirect is not None and any(a.kind == "video" for a in mdirect.assets):
+                    return mdirect
                 mhtml = mresp.text()
                 if mhtml != html:
                     mres, _, mhls = parse_generic_html(mhtml, mfinal)
                     saw_hls = saw_hls or mhls
                     if mres and any(a.kind == "video" for a in mres.assets):
+                        if outer_title and mres.title == (urlparse(mfinal).hostname or ""):
+                            mres.title = outer_title
                         logger.info("generic extracted %d video(s) from mobile HTML", len(mres.assets))
                         return mres
                     if best_fallback is None and mres is not None:

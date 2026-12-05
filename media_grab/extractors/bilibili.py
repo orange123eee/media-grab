@@ -39,6 +39,67 @@ _WBI_LOCK = threading.Lock()
 _WBI_CACHE: Dict[str, Any] = {"key": "", "expires_at": 0.0}
 _WBI_TTL_SECONDS = 7200.0
 
+_RESULT_CACHE_LOCK = threading.Lock()
+_RESULT_CACHE: Dict[Tuple[str, int, bool], Tuple[float, ExtractResult]] = {}
+_RESULT_CACHE_TTL = 90.0
+_RESULT_CACHE_MAX = 24
+
+_QN_LABELS = {
+    120: "4K 超清",
+    116: "1080P 60帧",
+    112: "1080P 高码率",
+    80: "高清 1080P",
+    64: "高清 720P",
+    32: "清晰 480P",
+    16: "流畅 360P",
+}
+
+
+def _has_bili_cookie(config: Config) -> bool:
+    if config.bilibili_cookie:
+        return True
+    return any(dom == "bilibili.com" or dom.endswith(".bilibili.com") for dom in config.cookies_by_domain)
+
+
+def _quality_label(play_data: Dict[str, Any]) -> str:
+    qn = int(play_data.get("quality") or 0)
+    aq = play_data.get("accept_quality")
+    ad = play_data.get("accept_description")
+    if isinstance(aq, list) and isinstance(ad, list) and qn in aq:
+        idx = aq.index(qn)
+        if 0 <= idx < len(ad) and str(ad[idx]).strip():
+            return str(ad[idx]).strip()
+    return _QN_LABELS.get(qn, f"{qn}P" if qn else "")
+
+
+def _cache_get(key: Tuple[str, int, bool]) -> Optional[ExtractResult]:
+    now = time.monotonic()
+    with _RESULT_CACHE_LOCK:
+        item = _RESULT_CACHE.get(key)
+        if not item:
+            return None
+        ts, res = item
+        if (now - ts) > _RESULT_CACHE_TTL:
+            _RESULT_CACHE.pop(key, None)
+            return None
+        return ExtractResult(
+            platform=res.platform,
+            item_id=res.item_id,
+            title=res.title,
+            author=res.author,
+            assets=list(res.assets),
+            meta=dict(res.meta),
+        )
+
+
+def _cache_put(key: Tuple[str, int, bool], res: ExtractResult) -> None:
+    now = time.monotonic()
+    with _RESULT_CACHE_LOCK:
+        _RESULT_CACHE[key] = (now, res)
+        if len(_RESULT_CACHE) > _RESULT_CACHE_MAX:
+            oldest = min(_RESULT_CACHE.items(), key=lambda kv: kv[1][0])[0]
+            _RESULT_CACHE.pop(oldest, None)
+
 
 def _configure_log_from_env() -> None:
     raw = os.environ.get("MEDIA_GRAB_LOG", "").strip().upper()
@@ -192,6 +253,7 @@ def parse_bilibili_playurl(
     play_data: Dict[str, Any],
     page_num: int = 1,
     fallback_id: str = "",
+    has_cookie: bool = False,
 ) -> ExtractResult:
     """Build ExtractResult from Bilibili view metadata and playurl response."""
     bvid = str(view_data.get("bvid") or fallback_id or "bilibili").strip()
@@ -201,19 +263,62 @@ def parse_bilibili_playurl(
     pages = view_data.get("pages") if isinstance(view_data.get("pages"), list) else []
 
     title = base_title or f"bilibili_{bvid}"
+    active_p = 1
+    duration = int(view_data.get("duration") or 0)
     if len(pages) > 1:
         idx = max(0, min(page_num - 1, len(pages) - 1))
-        part_name = str((pages[idx] or {}).get("part") or "").strip()
+        active_p = idx + 1
+        chosen_pg = pages[idx] if isinstance(pages[idx], dict) else {}
+        part_name = str(chosen_pg.get("part") or "").strip()
+        if chosen_pg.get("duration"):
+            duration = int(chosen_pg["duration"])
         if part_name and part_name != base_title:
-            title = f"{title} P{idx + 1} {part_name}"
+            title = f"{title} P{active_p} {part_name}"
         else:
-            title = f"{title} P{idx + 1}"
+            title = f"{title} P{active_p}"
+    elif len(pages) == 1 and isinstance(pages[0], dict) and pages[0].get("duration"):
+        duration = int(pages[0]["duration"])
 
     urls = _extract_durl_candidates(play_data)
     if not urls:
         if isinstance(play_data, dict) and play_data.get("dash"):
             raise ExtractionError("该 B站 视频仅提供音视频分离 DASH 流，暂不支持无 ffmpeg 单文件合并。")
         raise ExtractionError("未能从 B站 接口获取到可播放的 MP4 视频直链（可能需要配置 B站 Cookie 或视频受限）。")
+
+    if not duration and isinstance(play_data.get("timelength"), (int, float)) and play_data["timelength"] > 0:
+        duration = int(play_data["timelength"] // 1000)
+
+    durl = play_data.get("durl") if isinstance(play_data.get("durl"), list) else []
+    size_bytes = int(durl[0].get("size") or 0) if (durl and isinstance(durl[0], dict)) else 0
+    qn = int(play_data.get("quality") or 0)
+    qlabel = _quality_label(play_data)
+
+    meta: Dict[str, Any] = {}
+    if qlabel:
+        meta["quality"] = qlabel
+    if duration > 0:
+        meta["duration"] = duration
+    if size_bytes > 0:
+        meta["size_bytes"] = size_bytes
+    if not has_cookie and 0 < qn < 80:
+        meta["cookie_upgrade_hint"] = True
+    if len(pages) > 1 and bvid:
+        base_url = (
+            f"https://www.bilibili.com/video/{bvid}"
+            if bvid.startswith("BV")
+            else f"https://www.bilibili.com/video/av{bvid.lstrip('av')}"
+        )
+        meta["pages"] = [
+            {
+                "p": i + 1,
+                "title": str((pg or {}).get("part") or f"P{i + 1}").strip(),
+                "duration": int((pg or {}).get("duration") or 0),
+                "url": f"{base_url}?p={i + 1}",
+                "active": (i + 1) == active_p,
+            }
+            for i, pg in enumerate(pages[:50])
+            if isinstance(pg, dict)
+        ]
 
     referer = f"https://www.bilibili.com/video/{bvid}/" if bvid.startswith("BV") else "https://www.bilibili.com/"
     asset = MediaAsset(
@@ -230,6 +335,7 @@ def parse_bilibili_playurl(
         title=title,
         author=author,
         assets=[asset],
+        meta=meta,
     )
 
 
@@ -260,22 +366,29 @@ def _fetch_playurl(bvid: str, aid: str, cid: int, client: HttpClient, config: Co
 
     timeout = min(max(5, int(config.timeout)), 12)
     last_err = ""
+    has_cookie = _has_bili_cookie(config)
 
-    # 1. WBI-signed playurl (preferred)
+    # 1. WBI-signed playurl (when authenticated, try PC progressive 1080P first, then html5)
     mixin_key = _get_wbi_mixin_key(client, timeout)
     if mixin_key:
-        wbi_url = f"https://api.bilibili.com/x/player/wbi/playurl?{_sign_wbi_params(base_params, mixin_key)}"
-        try:
-            resp = client.get(wbi_url, headers=BILI_API_HEADERS, mobile=False, follow_redirects=True, timeout=timeout)
-            payload = json.loads(resp.text())
-            if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
-                if _extract_durl_candidates(payload["data"]):
-                    logger.info("bilibili playurl succeeded via wbi_html5 qn=%s", payload["data"].get("quality"))
-                    return payload["data"]
-            last_err = f"wbi code={payload.get('code')} msg={payload.get('message')}"
-        except Exception as exc:
-            last_err = f"wbi err={exc}"
-            logger.debug("bilibili wbi playurl failed: %s", exc)
+        wbi_variants: List[Tuple[str, Dict[str, Any]]] = []
+        if has_cookie:
+            pc_params = {k: v for k, v in base_params.items() if k not in ("platform", "high_quality")}
+            wbi_variants.append(("wbi_pc", pc_params))
+        wbi_variants.append(("wbi_html5", base_params))
+        for tag, params in wbi_variants:
+            wbi_url = f"https://api.bilibili.com/x/player/wbi/playurl?{_sign_wbi_params(params, mixin_key)}"
+            try:
+                resp = client.get(wbi_url, headers=BILI_API_HEADERS, mobile=False, follow_redirects=True, timeout=timeout)
+                payload = json.loads(resp.text())
+                if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
+                    if _extract_durl_candidates(payload["data"]):
+                        logger.info("bilibili playurl succeeded via %s qn=%s", tag, payload["data"].get("quality"))
+                        return payload["data"]
+                last_err = f"{tag} code={payload.get('code')} msg={payload.get('message')}"
+            except Exception as exc:
+                last_err = f"{tag} err={exc}"
+                logger.debug("bilibili %s playurl failed: %s", tag, exc)
 
     # 2. Classic playurl fallback
     legacy_url = f"https://api.bilibili.com/x/player/playurl?{urlencode(base_params)}"
@@ -361,6 +474,17 @@ def _extract_bangumi(ref: Dict[str, Any], client: HttpClient, config: Config) ->
     full_title = f"{season_title} {ep_title}".strip() if season_title and ep_title not in season_title else (ep_title or season_title or f"bilibili_ep{ep_id}")
     cover = _upgrade_bili_https(str(chosen.get("cover") or res.get("cover") or ""))
     referer = f"https://www.bilibili.com/bangumi/play/ep{ep_id}" if ep_id else "https://www.bilibili.com/"
+    durl = play_result.get("durl") if isinstance(play_result.get("durl"), list) else []
+    size_bytes = int(durl[0].get("size") or 0) if (durl and isinstance(durl[0], dict)) else 0
+    duration = int(play_result.get("timelength") or 0) // 1000
+    bmeta: Dict[str, Any] = {}
+    qlabel = _quality_label(play_result)
+    if qlabel:
+        bmeta["quality"] = qlabel
+    if duration > 0:
+        bmeta["duration"] = duration
+    if size_bytes > 0:
+        bmeta["size_bytes"] = size_bytes
     return ExtractResult(
         platform="bilibili",
         item_id=f"ep{ep_id}" if ep_id else f"cid{cid}",
@@ -376,6 +500,7 @@ def _extract_bangumi(ref: Dict[str, Any], client: HttpClient, config: Config) ->
                 thumb_urls=[cover] if cover else [],
             )
         ],
+        meta=bmeta,
     )
 
 
@@ -398,8 +523,23 @@ def extract_bilibili(url: str, client: HttpClient, config: Config) -> ExtractRes
     ref = _extract_bili_ref(resolved)
     logger.debug("bilibili resolved=%s ref=%s", resolved, ref)
 
+    has_cookie = _has_bili_cookie(config)
+    cache_item = (
+        f"ep{ref['ep_id']}" if ref["ep_id"]
+        else (f"ss{ref['season_id']}" if ref["season_id"] else (ref["bvid"] or (f"av{ref['aid']}" if ref["aid"] else "")))
+    )
+    cache_key = (cache_item, ref["page"], has_cookie) if cache_item else None
+    if cache_key is not None:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            logger.debug("bilibili result cache hit key=%s", cache_key)
+            return cached
+
     if ref["ep_id"] or ref["season_id"]:
-        return _extract_bangumi(ref, client, config)
+        res = _extract_bangumi(ref, client, config)
+        if cache_key is not None:
+            _cache_put(cache_key, res)
+        return res
 
     if not ref["bvid"] and not ref["aid"]:
         # Bilibili dynamic/opus/article pages fall back cleanly to the generic extractor.
@@ -432,4 +572,13 @@ def extract_bilibili(url: str, client: HttpClient, config: Config) -> ExtractRes
         raise ExtractionError("未在 B站 视频信息中找到有效分P (cid)。")
 
     play_data = _fetch_playurl(bvid, aid, cid, client, config)
-    return parse_bilibili_playurl(view_data, play_data, page_num=actual_p, fallback_id=bvid or f"av{aid}")
+    res = parse_bilibili_playurl(
+        view_data,
+        play_data,
+        page_num=actual_p,
+        fallback_id=bvid or f"av{aid}",
+        has_cookie=has_cookie,
+    )
+    if cache_key is not None:
+        _cache_put(cache_key, res)
+    return res

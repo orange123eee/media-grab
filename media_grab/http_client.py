@@ -212,12 +212,21 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 def _decompress(raw: bytes, encoding: str) -> bytes:
     enc = (encoding or "").lower().strip()
     if enc == "gzip":
-        return gzip.decompress(raw)
+        try:
+            return gzip.decompress(raw)
+        except (EOFError, OSError, zlib.error):
+            try:
+                return zlib.decompressobj(16 + zlib.MAX_WBITS).decompress(raw)
+            except Exception:
+                return raw
     if enc == "deflate":
         try:
             return zlib.decompress(raw)
         except zlib.error:
-            return zlib.decompress(raw, -zlib.MAX_WBITS)
+            try:
+                return zlib.decompress(raw, -zlib.MAX_WBITS)
+            except zlib.error:
+                return raw
     return raw
 
 
@@ -659,6 +668,8 @@ class HttpClient:
         follow_redirects: bool = True,
         timeout: Optional[int] = None,
         use_proxy: bool = True,
+        max_bytes: Optional[int] = None,
+        skip_media_body: bool = False,
     ) -> HttpResponse:
         req = urllib.request.Request(url, headers=self._build_headers(url, headers, mobile), method="GET")
         handlers: List[Any] = [
@@ -675,7 +686,24 @@ class HttpClient:
         try:
             with opener.open(req, timeout=req_timeout) as resp:
                 hdrs = {k.lower(): v for k, v in resp.headers.items()}
-                body = _decompress(resp.read(), hdrs.get("content-encoding", ""))
+                ct = (hdrs.get("content-type") or "").split(";")[0].strip().lower()
+                if skip_media_body and (
+                    ct.startswith("video/")
+                    or (ct.startswith("image/") and "svg" not in ct)
+                    or ct in ("application/octet-stream", "binary/octet-stream")
+                ):
+                    head = resp.read(64)
+                    if ct.startswith("video/") or (ct.startswith("image/") and "svg" not in ct):
+                        return HttpResponse(status=resp.status, url=resp.geturl(), headers=hdrs, body=head)
+                    if guess_ext_from_bytes(head, ct, default=""):
+                        return HttpResponse(status=resp.status, url=resp.geturl(), headers=hdrs, body=head)
+                    rest = resp.read(max(0, max_bytes - len(head))) if max_bytes is not None else resp.read()
+                    raw_body = head + rest
+                elif max_bytes is not None:
+                    raw_body = resp.read(max_bytes)
+                else:
+                    raw_body = resp.read()
+                body = _decompress(raw_body, hdrs.get("content-encoding", ""))
                 return HttpResponse(status=resp.status, url=resp.geturl(), headers=hdrs, body=body)
         except urllib.error.HTTPError as e:
             hdrs = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
@@ -907,12 +935,29 @@ class HttpClient:
         file_mode: str,
         written_base: int,
         expected_total: Optional[int],
+        on_progress: Optional[Callable[[int, Optional[int]], None]] = None,
     ) -> None:
         """Write stream bytes into part_path and raise HttpError on premature EOF."""
         expected_resp_len = _expected_response_bytes(stream)
         resp_received = len(stream.first_chunk)
+        last_report = 0.0
+
+        def _report(force: bool = False) -> None:
+            nonlocal last_report
+            if on_progress is None:
+                return
+            now = time.monotonic()
+            if not force and (now - last_report) < 0.12:
+                return
+            last_report = now
+            try:
+                on_progress(written_base + resp_received, expected_total)
+            except Exception:
+                pass
+
         with open(part_path, file_mode) as fh:
             fh.write(stream.first_chunk)
+            _report(force=True)
             while True:
                 try:
                     chunk = stream.resp.read(65536)
@@ -920,6 +965,7 @@ class HttpClient:
                     if exc.partial:
                         fh.write(exc.partial)
                         resp_received += len(exc.partial)
+                        _report(force=True)
                     raise HttpError(f"下载流读取不完整: {exc}") from exc
                 except http.client.HTTPException as exc:
                     raise HttpError(f"下载流 HTTP 异常: {exc}") from exc
@@ -927,6 +973,8 @@ class HttpClient:
                     break
                 fh.write(chunk)
                 resp_received += len(chunk)
+                _report(force=False)
+        _report(force=True)
 
         if expected_resp_len is not None and resp_received < expected_resp_len:
             raise HttpError(f"下载流提前中断: 预期 {expected_resp_len} 字节，实际仅收到 {resp_received} 字节")
@@ -942,6 +990,7 @@ class HttpClient:
         expected_prefix: str,
         headers: Optional[Dict[str, str]] = None,
         mobile: bool = False,
+        on_progress: Optional[Callable[[int, Optional[int]], None]] = None,
     ) -> Path:
         """Try candidate URLs, resume validated partials on drops, and save atomically."""
         cand_list = [c for c in urls if c]
@@ -972,6 +1021,12 @@ class HttpClient:
                 final_path = dest_dir / f"{stem}{final_ext}"
                 if final_path.exists() and final_path.stat().st_size > 1024:
                     _cleanup_files(part_path, meta_path)
+                    if on_progress is not None:
+                        try:
+                            sz = final_path.stat().st_size
+                            on_progress(sz, sz)
+                        except Exception:
+                            pass
                     return final_path
 
                 expected_total = _expected_total_size(stream, meta if is_resume else None)
@@ -994,6 +1049,7 @@ class HttpClient:
                     file_mode=("ab" if is_resume else "wb"),
                     written_base=written_base,
                     expected_total=expected_total,
+                    on_progress=on_progress,
                 )
                 stream.close()
                 stream = None

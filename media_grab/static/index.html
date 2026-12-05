@@ -144,6 +144,11 @@
     background: linear-gradient(90deg, transparent, #60a5fa, #38bdf8, transparent);
     animation: slide 1.05s ease-in-out infinite;
   }
+  .prog.det > i {
+    width: 0%; animation: none;
+    background: linear-gradient(90deg, #3b82f6, #38bdf8, #34d399);
+    transition: width .22s ease-out;
+  }
   @keyframes slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(260%); } }
   .hint { margin-top: 9px; font-size: 12px; color: var(--muted); min-height: 17px; line-height: 1.45; }
   .err { display: none; margin-top: 10px; padding: 11px 12px; border-radius: 12px; background: rgba(248, 81, 73, .12); border: 1px solid rgba(248, 81, 73, .36); color: #ffb3ae; font-size: 13px; }
@@ -183,6 +188,26 @@
   .badge.web { background: rgba(56, 189, 248, .18); color: #7dd3fc; }
   .title { font-weight: 600; font-size: 15.5px; line-height: 1.45; word-break: break-word; }
   .author { font-size: 12.5px; color: var(--muted); margin-top: 4px; }
+  .meta-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; align-items: center; }
+  .mpill {
+    display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; font-weight: 500;
+    padding: 2px 8px; border-radius: 999px; background: rgba(255, 255, 255, .06);
+    border: 1px solid rgba(255, 255, 255, .10); color: #cbd5e1;
+  }
+  .mpill.hi { background: rgba(251, 114, 153, .14); border-color: rgba(251, 114, 153, .40); color: #ff9bb7; cursor: pointer; min-height: 24px; }
+  .ep-strip {
+    display: flex; gap: 6px; overflow-x: auto; padding: 3px 0 8px; margin: 4px 0 6px;
+    scrollbar-width: none; -webkit-overflow-scrolling: touch;
+  }
+  .ep-strip::-webkit-scrollbar { display: none; }
+  .ep-btn {
+    min-height: 32px; padding: 0 11px; border-radius: 9px; font-size: 12px; font-weight: 500;
+    background: rgba(255, 255, 255, .055); border: 1px solid rgba(255, 255, 255, .10); color: var(--muted);
+    flex-shrink: 0; max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .ep-btn.act { background: rgba(251, 114, 153, .20); border-color: rgba(251, 114, 153, .56); color: #ffc2d4; }
+  .vnote { display: none; font-size: 12px; color: #f6d57a; padding: 8px 11px; background: rgba(227, 179, 65, .10); border-top: 1px solid rgba(227, 179, 65, .24); }
+  .vbox.verr .vnote { display: block; }
   .acts { display: flex; gap: 8px; margin: 10px 0 14px; flex-wrap: wrap; }
   .sel-bar {
     position: sticky; top: calc(8px + env(safe-area-inset-top)); z-index: 25;
@@ -567,6 +592,44 @@ let saveTimerId = null;
 
 function esc(s) {
   return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function fmtBytes(n) {
+  const v = Number(n || 0);
+  if (!v || v < 0) return '';
+  if (v < 1024) return v + ' B';
+  if (v < 1048576) return (v / 1024).toFixed(1) + ' KB';
+  return (v / 1048576).toFixed(v >= 104857600 ? 0 : 1) + ' MB';
+}
+
+function fmtDur(sec) {
+  const s = Math.max(0, Math.round(Number(sec || 0)));
+  if (!s) return '';
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h > 0
+    ? h + ':' + String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0')
+    : String(m).padStart(2, '0') + ':' + String(r).padStart(2, '0');
+}
+
+function setProgBar(show, pct) {
+  const p = $('prog');
+  if (!p) return;
+  const bar = p.querySelector('i');
+  if (!show) {
+    p.classList.remove('show', 'det');
+    if (bar) bar.style.width = '';
+    return;
+  }
+  p.classList.add('show');
+  if (typeof pct === 'number' && isFinite(pct) && pct >= 0) {
+    p.classList.add('det');
+    if (bar) bar.style.width = Math.max(2, Math.min(100, pct)).toFixed(1) + '%';
+  } else {
+    p.classList.remove('det');
+    if (bar) bar.style.width = '';
+  }
 }
 
 function showToast(msg) {
@@ -1153,14 +1216,29 @@ function renderResult(d) {
   if (images.length) counts.push(images.length + ' 张无水印原图');
   if (lives.length) counts.push(lives.length + ' 个实况视频');
 
+  const meta = d.meta || {};
+  const mpills = [];
+  if (meta.quality) mpills.push('<span class="mpill">' + esc(meta.quality) + '</span>');
+  if (meta.duration) mpills.push('<span class="mpill">' + esc(fmtDur(meta.duration)) + '</span>');
+  if (meta.size_bytes) mpills.push('<span class="mpill">' + esc(fmtBytes(meta.size_bytes)) + '</span>');
+  if (meta.cookie_upgrade_hint) mpills.push('<button type="button" class="mpill hi" id="biliUpgradeBtn">配置 Cookie 解锁 1080P</button>');
+
   let html = '<div class="meta"><div class="meta-main">' +
     '<div class="title"><span class="badge ' + badgeCls + '">' + esc(plat) + '</span>' + esc(d.title) + '</div>' +
     '<div class="author">' + (d.author ? esc(d.author) + ' · ' : '') + esc(counts.join(' · ')) + '</div>' +
+    (mpills.length ? '<div class="meta-pills">' + mpills.join('') + '</div>' : '') +
     '</div>' +
     '<div class="meta-acts">' +
     (d.title ? '<button type="button" class="copy-btn" id="copyTitleBtn">复制文案</button>' : '') +
     (d.assets.length ? '<button type="button" class="copy-btn" id="copyLinksBtn">复制直链</button>' : '') +
     '</div></div>';
+
+  if (Array.isArray(meta.pages) && meta.pages.length > 1) {
+    html += '<div class="ep-strip" id="epStrip">' + meta.pages.map(pg => {
+      const label = 'P' + pg.p + (pg.title ? ' ' + pg.title : '');
+      return '<button type="button" class="ep-btn' + (pg.active ? ' act' : '') + '" data-url="' + esc(pg.url) + '" title="' + esc(label) + '">' + esc(label) + '</button>';
+    }).join('') + '</div>';
+  }
 
   if (d.assets.length > 0) {
     const defaultSaveTxt = d.assets.length > 1 ? '一键保存全部到相册' : '保存到相册';
@@ -1171,11 +1249,13 @@ function renderResult(d) {
       '</div>';
   }
 
-  for (const v of videos) {
+  videos.forEach((v, idx) => {
     const posterAttr = (v.thumb_url && v.thumb_url !== v.preview_url) ? ' poster="' + esc(v.thumb_url) + '"' : '';
-    html += '<div class="vbox"><video controls playsinline preload="metadata"' + posterAttr + ' src="' + esc(v.preview_url) + '"></video></div>' +
-      '<div class="acts"><a class="btn pri" href="' + esc(v.download_url) + '">下载最高画质视频</a></div>';
-  }
+    const dlLabel = videos.length > 1 ? ('下载视频 #' + (idx + 1)) : '下载最高画质视频';
+    html += '<div class="vbox"><video controls playsinline preload="metadata"' + posterAttr + ' src="' + esc(v.preview_url) + '" onerror="this.parentElement.classList.add(\'verr\')"></video>' +
+      '<div class="vnote">当前浏览器无法在线预览该视频编码，但仍可直接点上方「保存到相册」或下方下载按钮获取原文件。</div></div>' +
+      '<div class="acts"><a class="btn pri" href="' + esc(v.download_url) + '">' + dlLabel + '</a></div>';
+  });
 
   if (images.length || lives.length) {
     if (images.length > 1) {
@@ -1410,6 +1490,32 @@ function renderResult(d) {
     });
   }
 
+  const biliUpBtn = $('biliUpgradeBtn');
+  if (biliUpBtn) {
+    biliUpBtn.addEventListener('click', () => {
+      openCfg();
+      setTimeout(() => { if ($('biliCk')) $('biliCk').focus(); }, 180);
+    });
+  }
+
+  const epStrip = $('epStrip');
+  if (epStrip) {
+    const actEp = epStrip.querySelector('.ep-btn.act');
+    if (actEp) {
+      try { actEp.scrollIntoView({ inline: 'center', block: 'nearest' }); } catch (e) {}
+    }
+    epStrip.querySelectorAll('.ep-btn').forEach(ep => {
+      ep.addEventListener('click', () => {
+        const u = ep.dataset.url;
+        if (!u || ep.classList.contains('act')) return;
+        haptic(6);
+        $('inp').value = u;
+        updateDetectBar();
+        runExtract(u);
+      });
+    });
+  }
+
   const copyBtn = $('copyTitleBtn');
   if (copyBtn) {
     copyBtn.addEventListener('click', () => {
@@ -1440,28 +1546,104 @@ function renderResult(d) {
     if (saveBtnEl) saveBtnEl.disabled = true;
     if (saveAllEl) saveAllEl.disabled = true;
     if (dockSave) dockSave.disabled = true;
-    const saveLabel = assetIds ? '正在保存已选原图… ' : '正在保存全部到相册… ';
+    const saveLabel = assetIds ? '正在保存已选… ' : '正在保存到相册… ';
     const saveT0 = performance.now();
+    let liveText = '';
     btn.textContent = saveLabel + '0.0s';
-    $('prog').classList.add('show');
+    setProgBar(true);
     clearInterval(saveTimerId);
     saveTimerId = setInterval(() => {
-      if (saving) btn.textContent = saveLabel + ((performance.now() - saveT0) / 1000).toFixed(1) + 's';
-    }, 100);
+      if (saving && !liveText) btn.textContent = saveLabel + ((performance.now() - saveT0) / 1000).toFixed(1) + 's';
+    }, 150);
+
+    function restoreButtons() {
+      if (saveBtnEl) { saveBtnEl.disabled = false; saveBtnEl.textContent = defaultMainSaveText(); }
+      if (saveAllEl) { saveAllEl.disabled = false; saveAllEl.textContent = '保存全部'; }
+      if (dockSave) { dockSave.disabled = false; dockSave.textContent = defaultDockSaveText(); }
+    }
+
     try {
       const reqOpts = { method: 'POST' };
       if (assetIds) {
         reqOpts.headers = { 'Content-Type': 'application/json' };
         reqOpts.body = JSON.stringify({ asset_ids: assetIds });
       }
-      const { res: r, data: res } = await fetchJsonWithRetry('/api/save/' + encodeURIComponent(d.job_id), reqOpts, 60000, 1);
-      if (!r.ok || !res.ok) {
-        showErr(res.error || '保存失败');
-        if (saveBtnEl) { saveBtnEl.disabled = false; saveBtnEl.textContent = defaultMainSaveText(); }
-        if (saveAllEl) { saveAllEl.disabled = false; saveAllEl.textContent = '保存全部'; }
-        if (dockSave) { dockSave.disabled = false; dockSave.textContent = defaultDockSaveText(); }
-        return;
+      let res = null;
+      let useSyncFallback = false;
+      try {
+        const startRes = await fetch('/api/save-async/' + encodeURIComponent(d.job_id), Object.assign({ cache: 'no-store' }, reqOpts));
+        if (startRes.status === 404) {
+          useSyncFallback = true;
+        } else {
+          const startData = await startRes.json();
+          if (!startRes.ok || !startData.ok || !startData.task_id) {
+            showErr((startData && startData.error) || '保存失败');
+            restoreButtons();
+            return;
+          }
+          const taskId = startData.task_id;
+          let failStreak = 0;
+          while (true) {
+            await new Promise(resolve => setTimeout(resolve, 350));
+            let snapPair;
+            try {
+              snapPair = await fetchJsonWithRetry('/api/save-status/' + encodeURIComponent(taskId), {}, 6000, 1, true);
+              failStreak = 0;
+            } catch (pollErr) {
+              failStreak++;
+              if (failStreak >= 6) throw pollErr;
+              continue;
+            }
+            const st = snapPair.data || {};
+            if (!snapPair.res.ok) {
+              showErr(st.error || '保存任务状态查询失败');
+              restoreButtons();
+              return;
+            }
+            if (st.status === 'running') {
+              const bd = Number(st.bytes_done || 0);
+              const bt = Number(st.bytes_total || 0);
+              const sp = Number(st.speed_bps || 0);
+              const totN = Number(st.total || 1);
+              const doneN = Number(st.completed || 0);
+              let pct = -1;
+              if (bt > 0 && (totN === 1 || doneN >= totN - 1)) pct = (bd / bt) * 100;
+              else if (totN > 1) pct = (doneN / totN) * 100;
+              setProgBar(true, pct >= 0 ? pct : undefined);
+              if (bd > 0) {
+                const szStr = bt > 0 ? (fmtBytes(bd) + ' / ' + fmtBytes(bt)) : fmtBytes(bd);
+                const pctStr = bt > 0 ? (' ' + Math.min(99, Math.round((bd / bt) * 100)) + '%') : '';
+                const spStr = sp > 0 ? (' · ' + fmtBytes(sp) + '/s') : '';
+                liveText = (totN > 1 ? ('保存中 ' + doneN + '/' + totN + ' · ') : '下载中 ') + szStr + pctStr;
+                btn.textContent = liveText;
+                setHint('正在下载到相册：' + szStr + pctStr + spStr);
+              }
+              continue;
+            }
+            res = st;
+            if (st.status !== 'done' || !st.ok) {
+              showErr(st.error || '保存失败');
+              restoreButtons();
+              return;
+            }
+            setProgBar(true, 100);
+            break;
+          }
+        }
+      } catch (asyncErr) {
+        if (!useSyncFallback) throw asyncErr;
       }
+
+      if (useSyncFallback) {
+        const pair = await fetchJsonWithRetry('/api/save/' + encodeURIComponent(d.job_id), reqOpts, 180000, 1);
+        res = pair.data;
+        if (!pair.res.ok || !res.ok) {
+          showErr(res.error || '保存失败');
+          restoreButtons();
+          return;
+        }
+      }
+
       if (saveBtnEl) saveBtnEl.disabled = false;
       if (saveAllEl) saveAllEl.disabled = false;
       if (dockSave) dockSave.disabled = false;
@@ -1474,17 +1656,16 @@ function renderResult(d) {
       if (saveAllEl && btn !== saveAllEl) saveAllEl.textContent = '保存全部';
       if (dockSave && btn !== dockSave) dockSave.textContent = defaultDockSaveText();
       haptic(14);
-      setHint('已直接保存到 ' + res.dir + ' 并触发相册刷新。');
+      const szNote = res.bytes_done ? ('（共 ' + fmtBytes(res.bytes_done) + '）') : '';
+      setHint('已直接保存到 ' + res.dir + szNote + ' 并触发相册刷新。');
       showToast('已存进相册 (' + res.saved + '/' + res.total + ')');
     } catch (e) {
       showErr('保存请求失败: ' + e.message);
-      if (saveBtnEl) { saveBtnEl.disabled = false; saveBtnEl.textContent = defaultMainSaveText(); }
-      if (saveAllEl) { saveAllEl.disabled = false; saveAllEl.textContent = '保存全部'; }
-      if (dockSave) { dockSave.disabled = false; dockSave.textContent = defaultDockSaveText(); }
+      restoreButtons();
     } finally {
       saving = false;
       clearInterval(saveTimerId);
-      $('prog').classList.remove('show');
+      setProgBar(false);
     }
   }
 

@@ -1,7 +1,7 @@
 """Common extractor data models and platform router."""
 
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from ..config import Config
 from ..http_client import HttpClient
@@ -33,6 +33,7 @@ class ExtractResult:
     title: str
     author: str
     assets: List[MediaAsset]
+    meta: Dict[str, Any] = field(default_factory=dict)
 
 
 def extract(url: str, client: HttpClient, config: Config) -> ExtractResult:

@@ -1,16 +1,21 @@
 """Offline unit tests for Bilibili and generic webpage extractors."""
 
+import base64
 import hashlib
 import json
 import tempfile
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
+from unittest.mock import patch
 
 from media_grab.cli import save_cookie_to_config
 from media_grab.config import Config, load_config
-from media_grab.extractors import ExtractionError, extract
+from media_grab.extractors import ExtractResult, ExtractionError, MediaAsset, extract
 from media_grab.extractors import bilibili as bili_mod
 from media_grab.extractors.bilibili import (
     _compute_mixin_key,
@@ -21,7 +26,13 @@ from media_grab.extractors.bilibili import (
 from media_grab.extractors.generic import extract_generic, parse_generic_html
 from media_grab.http_client import HttpClient, HttpError, HttpResponse, MediaStream
 from media_grab.utils import detect_platform, extract_url, guess_ext_from_bytes
-from media_grab.web import INDEX_HTML_BYTES, _save_web_config
+from media_grab.web import (
+    INDEX_HTML_BYTES,
+    ReusableThreadingHTTPServer,
+    WebAppState,
+    _save_web_config,
+    make_handler,
+)
 
 
 class _FakeClient:
@@ -99,9 +110,10 @@ def _resp(body: str, url: str = "https://example.com/", status: int = 200, heade
 
 class TestBilibiliExtractor(unittest.TestCase):
     def setUp(self):
-        # Clear WBI cache before each test for deterministic isolation
+        # Clear WBI and result caches before each test for deterministic isolation
         bili_mod._WBI_CACHE["key"] = ""
         bili_mod._WBI_CACHE["expires_at"] = 0.0
+        bili_mod._RESULT_CACHE.clear()
 
     def test_detect_platform_and_extract_url_bilibili(self):
         self.assertEqual(detect_platform("https://www.bilibili.com/video/BV1GJ411x7h7"), "bilibili")
@@ -304,6 +316,92 @@ class TestBilibiliExtractor(unittest.TestCase):
         self.assertEqual(ores.title, "B站动态图文")
         self.assertEqual(ores.assets[0].kind, "image")
 
+    def test_bilibili_meta_pages_cache_and_authenticated_1080p_priority(self):
+        nav_json = json.dumps(
+            {
+                "code": 0,
+                "data": {
+                    "wbi_img": {
+                        "img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+                        "sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+                    }
+                },
+            }
+        )
+        view_json = json.dumps(
+            {
+                "code": 0,
+                "data": {
+                    "bvid": "BV1Cache001a",
+                    "aid": 9999,
+                    "cid": 111,
+                    "duration": 213,
+                    "title": "合集教程",
+                    "owner": {"name": "讲师"},
+                    "pages": [
+                        {"cid": 111, "part": "第一讲", "duration": 100},
+                        {"cid": 222, "part": "第二讲", "duration": 113},
+                    ],
+                },
+            }
+        )
+
+        def _play_handler(url, headers, mobile, follow):
+            qn = 80 if "platform=html5" not in url else 64
+            desc = "高清 1080P" if qn == 80 else "高清 720P"
+            return _resp(
+                json.dumps(
+                    {
+                        "code": 0,
+                        "data": {
+                            "quality": qn,
+                            "accept_quality": [qn, 16],
+                            "accept_description": [desc, "流畅 360P"],
+                            "durl": [{"url": f"https://cdn.bilivideo.com/q{qn}.mp4", "size": 52428800}],
+                        },
+                    }
+                ),
+                headers={"content-type": "application/json"},
+            )
+
+        client = _FakeClient(
+            {
+                "https://api.bilibili.com/x/web-interface/view?bvid=BV1Cache001a": _resp(
+                    view_json, headers={"content-type": "application/json"}
+                ),
+                "https://api.bilibili.com/x/web-interface/nav": _resp(
+                    nav_json, headers={"content-type": "application/json"}
+                ),
+                "https://api.bilibili.com/x/player/wbi/playurl?": _play_handler,
+            }
+        )
+
+        # 1. Anonymous gets 720P + cookie_upgrade_hint + multi-P meta
+        anon = extract_bilibili("https://www.bilibili.com/video/BV1Cache001a", client, Config())
+        self.assertEqual(anon.meta.get("quality"), "高清 720P")
+        self.assertEqual(anon.meta.get("duration"), 100)
+        self.assertEqual(anon.meta.get("size_bytes"), 52428800)
+        self.assertTrue(anon.meta.get("cookie_upgrade_hint"))
+        self.assertEqual(len(anon.meta.get("pages", [])), 2)
+        self.assertTrue(anon.meta["pages"][0]["active"])
+        self.assertFalse(anon.meta["pages"][1]["active"])
+
+        # 2. Second anonymous call hits result cache (zero extra HTTP requests)
+        calls_before = len(client.calls)
+        anon_cached = extract_bilibili("https://www.bilibili.com/video/BV1Cache001a", client, Config())
+        self.assertEqual(len(client.calls), calls_before)
+        self.assertEqual(anon_cached.title, anon.title)
+
+        # 3. Authenticated config bypasses anon cache and tries PC 1080P (no platform=html5) first
+        authed = extract_bilibili(
+            "https://www.bilibili.com/video/BV1Cache001a",
+            client,
+            Config(bilibili_cookie="SESSDATA=demo"),
+        )
+        self.assertEqual(authed.meta.get("quality"), "高清 1080P")
+        self.assertFalse(authed.meta.get("cookie_upgrade_hint"))
+        self.assertEqual(authed.assets[0].urls, ["https://cdn.bilivideo.com/q80.mp4"])
+
 
 class TestGenericExtractor(unittest.TestCase):
     def test_guess_ext_from_bytes_webm_and_m4v(self):
@@ -456,6 +554,76 @@ class TestGenericExtractor(unittest.TestCase):
                 extract_generic(bad, client, Config())
             self.assertIn("回环", str(ctx.exception))
 
+    def test_base_href_player_attrs_encoded_urls_and_multivideo_clustering(self):
+        # 1. <base href> + data-setup JSON attribute
+        html_base = """
+        <html><head><base href="https://media.example.org/assets/"></head>
+        <body><div data-setup='{"sources":[{"src":"https://media.example.org/v/setup_720p.mp4"}]}'></div></body></html>
+        """
+        r1, _, _ = parse_generic_html(html_base, "https://blog.example.org/article/1")
+        assert r1 is not None
+        self.assertEqual(r1.assets[0].urls, ["https://media.example.org/v/setup_720p.mp4"])
+
+        # 2. Percent-encoded + Base64-encoded video URLs + direct <a href>
+        b64_url = base64.b64encode(b"https://cdn.example.org/b64/clip_two.mp4?k=1").decode("ascii")
+        html_enc = (
+            f'<iframe src="https://p.example.org/play?url=https%3A%2F%2Fcdn.example.org%2Fpct%2Fclip_one_480p.mp4"></iframe>'
+            f'<script>var a="https://cdn.example.org/pct/clip_one_1080p.mp4"; var b=atob("{b64_url}");</script>'
+        )
+        r2, _, _ = parse_generic_html(html_enc, "https://site.example.org/v")
+        assert r2 is not None
+        # clip_one_1080p + clip_one_480p cluster into 1 asset (1080p first); clip_two is a separate asset!
+        self.assertEqual(len(r2.assets), 2)
+        self.assertEqual(r2.assets[0].urls[0], "https://cdn.example.org/pct/clip_one_1080p.mp4")
+        self.assertIn("https://cdn.example.org/pct/clip_one_480p.mp4", r2.assets[0].urls)
+        self.assertEqual(r2.assets[1].urls, ["https://cdn.example.org/b64/clip_two.mp4?k=1"])
+
+        # 3. Direct <a href="...mp4"> fallback
+        r3, _, _ = parse_generic_html('<html><body><a href="/dl/sample.mp4">Download</a></body></html>', "https://dl.example.org/p")
+        assert r3 is not None
+        self.assertEqual(r3.assets[0].urls, ["https://dl.example.org/dl/sample.mp4"])
+
+    def test_octet_stream_magic_and_skip_media_body_avoids_large_read(self):
+        big_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00" + (b"\x00" * (2 * 1024 * 1024))
+        bytes_written_by_server = {"n": 0}
+
+        class _BigHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(big_mp4)))
+                self.end_headers()
+                try:
+                    # Send in chunks so early client close aborts transmission
+                    for i in range(0, len(big_mp4), 65536):
+                        chunk = big_mp4[i : i + 65536]
+                        self.wfile.write(chunk)
+                        self.wfile.flush()
+                        bytes_written_by_server["n"] += len(chunk)
+                except OSError:
+                    pass
+
+        srv = ReusableThreadingHTTPServer(("127.0.0.1", 0), _BigHandler)
+        port = srv.server_address[1]
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            client = HttpClient(Config())
+            resp = client.get(
+                f"http://127.0.0.1:{port}/download?id=99",
+                max_bytes=256 * 1024,
+                skip_media_body=True,
+                use_proxy=False,
+            )
+            self.assertLessEqual(len(resp.body), 64)
+            self.assertEqual(guess_ext_from_bytes(resp.body, resp.headers.get("content-type", "")), ".mp4")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
 
 class TestBilibiliAndGenericConfigIntegration(unittest.TestCase):
     def test_cookie_config_netscape_and_web_ui_tokens(self):
@@ -480,8 +648,123 @@ class TestBilibiliAndGenericConfigIntegration(unittest.TestCase):
             self.assertIn("bilibili.com", cfg3.cookies_by_domain)
 
         html = INDEX_HTML_BYTES.decode("utf-8")
-        for token in ("pc-bili", "pc-web", ".badge.bili", ".badge.web", "biliCk", "biliSt", "bilibili_cookie"):
+        for token in (
+            "pc-bili",
+            "pc-web",
+            ".badge.bili",
+            ".badge.web",
+            "biliCk",
+            "biliSt",
+            "bilibili_cookie",
+            "/api/save-async/",
+            "/api/save-status/",
+            "ep-strip",
+            "meta-pills",
+        ):
             self.assertIn(token, html)
+
+    def test_web_async_save_progress_and_extract_meta(self):
+        payload_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00" + (b"A" * 160000)
+
+        class _MediaHandler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "video/mp4")
+                self.send_header("Content-Length", str(len(payload_mp4)))
+                self.end_headers()
+                self.wfile.write(payload_mp4)
+
+        media_srv = ReusableThreadingHTTPServer(("127.0.0.1", 0), _MediaHandler)
+        media_port = media_srv.server_address[1]
+        threading.Thread(target=media_srv.serve_forever, daemon=True).start()
+
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td) / "cfg"
+            out_dir = Path(td) / "out"
+            cfg_dir.mkdir()
+            (cfg_dir / "config.json").write_text(
+                json.dumps({"output_dir": str(out_dir)}),
+                encoding="utf-8",
+            )
+            state = WebAppState(config_dir=cfg_dir)
+            web_srv = ReusableThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
+            web_port = web_srv.server_address[1]
+            threading.Thread(target=web_srv.serve_forever, daemon=True).start()
+
+            fake_res = ExtractResult(
+                platform="bilibili",
+                item_id="BV1Async0001a",
+                title="异步保存测试",
+                author="测试UP",
+                assets=[
+                    MediaAsset(
+                        kind="video",
+                        urls=[f"http://127.0.0.1:{media_port}/clip.mp4"],
+                        default_ext=".mp4",
+                    )
+                ],
+                meta={"quality": "高清 720P", "duration": 65, "size_bytes": len(payload_mp4)},
+            )
+
+            try:
+                client = HttpClient(Config())
+                with patch("media_grab.web.extract", return_value=fake_res), patch(
+                    "media_grab.web.android.scan_media"
+                ):
+                    # 1. Extract returns meta
+                    import urllib.request
+
+                    req = urllib.request.Request(
+                        f"http://127.0.0.1:{web_port}/api/extract",
+                        data=json.dumps({"input": "https://www.bilibili.com/video/BV1Async0001a"}).encode("utf-8"),
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=5) as r:
+                        ext_data = json.loads(r.read().decode("utf-8"))
+                    self.assertTrue(ext_data["ok"])
+                    self.assertEqual(ext_data["meta"]["quality"], "高清 720P")
+                    job_id = ext_data["job_id"]
+
+                    # 2. Start async save & poll until done
+                    sreq = urllib.request.Request(
+                        f"http://127.0.0.1:{web_port}/api/save-async/{job_id}",
+                        data=b"{}",
+                        headers={"Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(sreq, timeout=5) as r:
+                        start_data = json.loads(r.read().decode("utf-8"))
+                    self.assertTrue(start_data["ok"])
+                    task_id = start_data["task_id"]
+
+                    final_snap = None
+                    for _ in range(40):
+                        with urllib.request.urlopen(
+                            f"http://127.0.0.1:{web_port}/api/save-status/{task_id}", timeout=5
+                        ) as r:
+                            snap = json.loads(r.read().decode("utf-8"))
+                        if snap["status"] != "running":
+                            final_snap = snap
+                            break
+                        time.sleep(0.05)
+
+                    self.assertIsNotNone(final_snap)
+                    assert final_snap is not None
+                    self.assertEqual(final_snap["status"], "done")
+                    self.assertEqual(final_snap["saved"], 1)
+                    self.assertEqual(final_snap["bytes_done"], len(payload_mp4))
+                    saved_files = list(out_dir.glob("*.mp4"))
+                    self.assertEqual(len(saved_files), 1)
+                    self.assertEqual(saved_files[0].stat().st_size, len(payload_mp4))
+            finally:
+                web_srv.shutdown()
+                web_srv.server_close()
+                media_srv.shutdown()
+                media_srv.server_close()
 
 
 if __name__ == "__main__":
