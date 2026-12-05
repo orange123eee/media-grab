@@ -1,6 +1,9 @@
 package com.mediagrab.app
 
 import android.Manifest
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -8,14 +11,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.animation.AccelerateDecelerateInterpolator
+import android.view.animation.DecelerateInterpolator
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -23,8 +31,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -32,7 +40,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import org.json.JSONObject
 import java.util.concurrent.Executors
 
@@ -49,16 +59,19 @@ class MainActivity : AppCompatActivity() {
     private val ioExecutor = Executors.newCachedThreadPool()
 
     private var pageReady = false
+    private var splashHidden = false
     private var pendingSharedText: String? = null
     private var customVideoView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var lastBackPressedAt = 0L
     private var clipCheckRunnable: Runnable? = null
+    private var splashPulseAnim: ObjectAnimator? = null
 
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setupEdgeToEdge()
         gallerySaver = GallerySaver(this)
 
         buildLayout()
@@ -85,6 +98,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         clipCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        splashPulseAnim?.cancel()
         try {
             webView.destroy()
         } catch (_: Exception) {
@@ -93,9 +107,24 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun setupEdgeToEdge() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isNavigationBarContrastEnforced = false
+        }
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+    }
+
     private fun buildLayout() {
+        val bgColor = Color.parseColor("#05080F")
         rootLayout = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#06090F"))
+            setBackgroundColor(bgColor)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -103,7 +132,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#06090F"))
+            setBackgroundColor(bgColor)
+            overScrollMode = View.OVER_SCROLL_NEVER
+            alpha = 0f
+            translationY = dp(10).toFloat()
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
@@ -111,26 +143,77 @@ class MainActivity : AppCompatActivity() {
         }
         rootLayout.addView(webView)
 
-        splashText = TextView(this).apply {
-            text = "正在启动内置解析引擎…"
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 14f
+        val splashBg = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(
+                Color.parseColor("#0B1325"),
+                Color.parseColor("#05080F"),
+                Color.parseColor("#07101D")
+            )
+        )
+
+        val iconBoxBg = GradientDrawable(
+            GradientDrawable.Orientation.TL_BR,
+            intArrayOf(Color.parseColor("#3B82F6"), Color.parseColor("#06B6D4"))
+        ).apply {
+            cornerRadius = dp(22).toFloat()
+        }
+
+        val iconBox = FrameLayout(this).apply {
+            background = iconBoxBg
+            elevation = dp(14).toFloat()
+            layoutParams = LinearLayout.LayoutParams(dp(74), dp(74))
+        }
+        val iconImg = ImageView(this).apply {
+            setImageResource(R.drawable.ic_launcher_foreground)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            layoutParams = FrameLayout.LayoutParams(dp(74), dp(74), Gravity.CENTER)
+        }
+        iconBox.addView(iconImg)
+
+        val brandTitle = TextView(this).apply {
+            text = "无水印提取"
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 21f
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD)
+            letterSpacing = 0.04f
             gravity = Gravity.CENTER
-            setPadding(0, 28, 0, 0)
+            setPadding(0, dp(18), 0, dp(6))
+        }
+
+        splashText = TextView(this).apply {
+            text = "抖音 · 小红书 · B站 · X · 通用网页"
+            setTextColor(Color.parseColor("#7E8DA6"))
+            textSize = 12.5f
+            gravity = Gravity.CENTER
         }
 
         splashView = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.parseColor("#06090F"))
+            background = splashBg
             layoutParams = FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT
             )
-            addView(ProgressBar(this@MainActivity))
+            addView(iconBox)
+            addView(brandTitle)
             addView(splashText)
         }
         rootLayout.addView(splashView)
+
+        splashPulseAnim = ObjectAnimator.ofPropertyValuesHolder(
+            iconBox,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.055f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.055f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 0.92f, 1f)
+        ).apply {
+            duration = 950L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = AccelerateDecelerateInterpolator()
+            start()
+        }
 
         fullscreenContainer = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -145,10 +228,54 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootLayout)
 
         ViewCompat.setOnApplyWindowInsetsListener(rootLayout) { v, insets ->
-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+            v.setPadding(0, 0, 0, ime.bottom)
+            val density = resources.displayMetrics.density
+            val topCss = (bars.top / density).toInt()
+            val bottomCss = if (ime.bottom > 0) 8 else (bars.bottom / density).toInt()
+            if (pageReady) {
+                applySafeAreaToWeb(topCss, bottomCss)
+            } else {
+                rootLayout.setTag(R.id.tag_safe_insets, intArrayOf(topCss, bottomCss))
+            }
             insets
         }
+    }
+
+    private fun applySafeAreaToWeb(topDp: Int, bottomDp: Int) {
+        webView.evaluateJavascript(
+            "document.documentElement.style.setProperty('--safe-top','${topDp}px');" +
+                "document.documentElement.style.setProperty('--safe-bottom','${bottomDp}px');",
+            null
+        )
+    }
+
+    private fun revealWebViewSmoothly() {
+        if (splashHidden) return
+        splashHidden = true
+        splashPulseAnim?.cancel()
+
+        val savedInsets = rootLayout.getTag(R.id.tag_safe_insets) as? IntArray
+        if (savedInsets != null && savedInsets.size == 2) {
+            applySafeAreaToWeb(savedInsets[0], savedInsets[1])
+        }
+
+        webView.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(280L)
+            .setInterpolator(DecelerateInterpolator(1.8f))
+            .start()
+
+        splashView.animate()
+            .alpha(0f)
+            .scaleX(1.04f)
+            .scaleY(1.04f)
+            .setDuration(240L)
+            .setInterpolator(DecelerateInterpolator())
+            .withEndAction { splashView.visibility = View.GONE }
+            .start()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -212,26 +339,30 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pageReady = true
-                splashView.visibility = View.GONE
+                ViewCompat.requestApplyInsets(rootLayout)
+                revealWebViewSmoothly()
                 val shared = pendingSharedText
                 if (!shared.isNullOrBlank()) {
                     pendingSharedText = null
                     deliverSharedText(shared)
                 } else {
-                    scheduleClipboardCheck(260L)
+                    scheduleClipboardCheck(300L)
                 }
             }
         }
 
         webView.setDownloadListener { url, _, contentDisposition, mimeType, _ ->
             if (url.isNullOrBlank()) return@setDownloadListener
+            performNativeHaptic("light")
             showNativeToast("正在保存到相册…")
             ioExecutor.execute {
                 val res = gallerySaver.saveUrlFromLoopback(url, contentDisposition, mimeType)
                 mainHandler.post {
                     if (res.ok) {
+                        performNativeHaptic("success")
                         showNativeToast("已保存到 ${res.folder}")
                     } else {
+                        performNativeHaptic("error")
                         showNativeToast("保存失败: ${res.error}")
                     }
                 }
@@ -266,7 +397,10 @@ class MainActivity : AppCompatActivity() {
                 webView.evaluateJavascript(
                     "(function(){return !!(window.__handleNativeBack && window.__handleNativeBack());})()"
                 ) { raw ->
-                    if (raw == "true") return@evaluateJavascript
+                    if (raw == "true") {
+                        performNativeHaptic("light")
+                        return@evaluateJavascript
+                    }
                     if (webView.canGoBack()) {
                         webView.goBack()
                     } else {
@@ -275,6 +409,7 @@ class MainActivity : AppCompatActivity() {
                             finish()
                         } else {
                             lastBackPressedAt = now
+                            performNativeHaptic("light")
                             showNativeToast("再按一次返回退出")
                         }
                     }
@@ -310,6 +445,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 mainHandler.post {
+                    splashPulseAnim?.cancel()
                     splashText.text = "本地引擎启动失败: ${e.message ?: e.javaClass.simpleName}"
                 }
             }
@@ -334,6 +470,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun deliverSharedText(text: String) {
         val q = JSONObject.quote(text)
+        performNativeHaptic("medium")
         webView.evaluateJavascript("window.__onNativeSharedText && window.__onNativeSharedText($q);", null)
     }
 
@@ -409,6 +546,27 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun performNativeHaptic(kind: String) {
+        val code = when (kind) {
+            "success" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.CONTEXT_CLICK
+            }
+            "error" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.REJECT
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
+            "medium" -> HapticFeedbackConstants.CONTEXT_CLICK
+            else -> HapticFeedbackConstants.CLOCK_TICK
+        }
+        try {
+            rootLayout.performHapticFeedback(code)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun showNativeToast(msg: String) {
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
@@ -419,6 +577,11 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun haptic(kind: String) {
+            mainHandler.post { performNativeHaptic(kind) }
+        }
 
         @JavascriptInterface
         fun readClipboard(): String {
