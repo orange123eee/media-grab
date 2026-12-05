@@ -6,17 +6,6 @@ plugins {
     id("com.chaquo.python")
 }
 
-val syncMediaGrabPython by tasks.registering(Sync::class) {
-    from(rootProject.file("../media_grab")) {
-        exclude("**/__pycache__/**", "**/*.pyc", "**/*.pyo")
-    }
-    into(file("src/main/python/media_grab"))
-}
-
-tasks.named("preBuild") {
-    dependsOn(syncMediaGrabPython)
-}
-
 android {
     namespace = "com.mediagrab.app"
     compileSdk = 34

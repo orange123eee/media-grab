@@ -186,13 +186,14 @@ class GallerySaver(context: Context) {
             val headerCd = conn.getHeaderField("Content-Disposition") ?: contentDisposition
             val headerCt = conn.getHeaderField("Content-Type") ?: mimeType
             val fileName = extractFileName(headerCd, headerCt)
-            tmpFile = File(tmpDir, fileName)
+            val staged = File(tmpDir, fileName)
+            tmpFile = staged
             conn.inputStream.use { inp ->
-                FileOutputStream(tmpFile).use { out ->
+                FileOutputStream(staged).use { out ->
                     inp.copyTo(out, 65536)
                 }
             }
-            val folder = saveFileToGallery(tmpFile.absolutePath)
+            val folder = saveFileToGallery(staged.absolutePath)
             DownloadOutcome(true, fileName, folder)
         } catch (e: Exception) {
             DownloadOutcome(false, "", "", e.message ?: "下载失败")

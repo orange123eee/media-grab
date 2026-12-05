@@ -65,11 +65,25 @@ jobs:
           PY_BIN="$(which python3)"
           VCODE=$((100 + GITHUB_RUN_NUMBER))
           VNAME="1.0.${GITHUB_RUN_NUMBER}"
+          set +e
           gradle -p android assembleRelease \
             -PbuildPython="$PY_BIN" \
             -PversionCode="$VCODE" \
             -PversionName="$VNAME" \
-            --no-daemon --stacktrace
+            --no-daemon --stacktrace 2>&1 | tee gradle_build.log
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ "$RC" -ne 0 ]; then
+            python3 - <<'PYEOF'
+          import pathlib
+          lines = pathlib.Path("gradle_build.log").read_text(encoding="utf-8", errors="replace").splitlines()
+          picked = [l for l in lines if any(k in l for k in ("FAILURE:", "What went wrong", "e: file://", "ERROR:", "Caused by:", "Execution failed for task"))]
+          tail = picked[-12:] if picked else lines[-20:]
+          msg = " | ".join(s.strip() for s in tail if s.strip())[:1800]
+          print(f"::error title=Gradle Failure::{msg}")
+          PYEOF
+            exit "$RC"
+          fi
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk dist/MediaGrab-arm64-v8a.apk
           ls -lh dist/MediaGrab-arm64-v8a.apk
