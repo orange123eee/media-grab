@@ -711,6 +711,49 @@ class TestBilibiliAndGenericConfigIntegration(unittest.TestCase):
                 else:
                     os.environ["MEDIA_GRAB_OUTPUT_DIR"] = old_out
 
+    def test_pooled_https_handler_debuglevel_is_int_for_python_311(self):
+        """Regression test: Python 3.11 HTTPSHandler does not coerce debuglevel=None to 0."""
+        import urllib.request
+        from media_grab.http_client import ConnectionPool, _PooledHTTPSHandler, _do_open_pooled
+
+        pool = ConnectionPool()
+        handler = _PooledHTTPSHandler(pool)
+        self.assertIsInstance(handler._debuglevel, int)
+        self.assertEqual(handler._debuglevel, 0)
+
+        handler_none = _PooledHTTPSHandler(pool, debuglevel=None)  # type: ignore[arg-type]
+        self.assertIsInstance(handler_none._debuglevel, int)
+        self.assertEqual(handler_none._debuglevel, 0)
+
+        # Also verify _do_open_pooled guards debuglevel=None before conn.request() compares debuglevel > 0
+        seen_levels: List[Any] = []
+
+        class _FakeResp:
+            will_close = True
+            reason = "OK"
+
+        class _FakeConn:
+            def __init__(self, *args, **kwargs):
+                self.debuglevel = 0
+
+            def set_debuglevel(self, level):
+                self.debuglevel = level
+                seen_levels.append(level)
+
+            def request(self, *args, **kwargs):
+                assert self.debuglevel > 0 or self.debuglevel == 0
+
+            def getresponse(self):
+                return _FakeResp()
+
+            def close(self):
+                pass
+
+        req = urllib.request.Request("https://example.com/test")
+        req.timeout = 5
+        _do_open_pooled(pool, "https", _FakeConn, req, debuglevel=None)  # type: ignore[arg-type]
+        self.assertEqual(seen_levels, [0])
+
     def test_web_async_save_progress_and_extract_meta(self):
         payload_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00" + (b"A" * 160000)
 

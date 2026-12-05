@@ -495,7 +495,7 @@ def _do_open_pooled(
             factory=lambda: _make_conn(http_class, host, timeout, tunnel_host, tunnel_headers, http_conn_args),
             timeout=timeout,
         )
-        conn.set_debuglevel(debuglevel)
+        conn.set_debuglevel(0 if debuglevel is None else int(debuglevel))
         try:
             conn.request(
                 req.get_method(),
@@ -549,8 +549,9 @@ class _PooledHTTPHandler(urllib.request.HTTPHandler):
 
 
 class _PooledHTTPSHandler(urllib.request.HTTPSHandler):
-    def __init__(self, pool: ConnectionPool, debuglevel: Optional[int] = None, context=None, check_hostname=None):
-        super().__init__(debuglevel=debuglevel, context=context, check_hostname=check_hostname)
+    def __init__(self, pool: ConnectionPool, debuglevel: int = 0, context=None, check_hostname=None):
+        lvl = 0 if debuglevel is None else int(debuglevel)
+        super().__init__(debuglevel=lvl, context=context, check_hostname=check_hostname)
         self._pool = pool
 
     def https_open(self, req):
@@ -559,7 +560,7 @@ class _PooledHTTPSHandler(urllib.request.HTTPSHandler):
             "https",
             _PooledHTTPSConnection,
             req,
-            debuglevel=self._debuglevel,
+            debuglevel=0 if self._debuglevel is None else int(self._debuglevel),
             context=self._context,
         )
 
