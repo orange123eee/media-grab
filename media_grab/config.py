@@ -27,6 +27,9 @@ class Config:
 
 
 def _default_output_dir() -> Path:
+    env_out = os.environ.get("MEDIA_GRAB_OUTPUT_DIR", "").strip()
+    if env_out:
+        return Path(os.path.expanduser(env_out))
     if (Path.home() / "storage" / "shared").exists():
         return DEFAULT_TERMUX_OUTPUT
     return Path.home() / "Downloads" / "MediaGrab"
@@ -78,7 +81,8 @@ def load_config(config_dir: Path | None = None) -> Config:
         except OSError:
             pass
 
-    out_str = raw.get("output_dir") or str(_default_output_dir())
+    env_out = os.environ.get("MEDIA_GRAB_OUTPUT_DIR", "").strip()
+    out_str = env_out or raw.get("output_dir") or str(_default_output_dir())
     out_dir = Path(os.path.expanduser(out_str))
 
     cookies_by_domain: Dict[str, str] = {}

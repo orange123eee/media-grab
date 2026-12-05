@@ -4,7 +4,45 @@ import shutil
 import subprocess
 import threading
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, List, Optional, Tuple
+
+_GALLERY_EXPORTER: Optional[Callable[[Path], None]] = None
+_GALLERY_DISPLAY_DIR: str = ""
+
+
+def set_gallery_exporter(exporter: Optional[Callable[[Path], None]], display_dir: str = "DCIM/MediaGrab") -> None:
+    """Register an Android native MediaStore exporter (used inside the standalone APK)."""
+    global _GALLERY_EXPORTER, _GALLERY_DISPLAY_DIR
+    _GALLERY_EXPORTER = exporter
+    _GALLERY_DISPLAY_DIR = display_dir if exporter is not None else ""
+
+
+def get_gallery_display_dir() -> str:
+    return _GALLERY_DISPLAY_DIR
+
+
+def export_saved_files(paths: Iterable[Path]) -> List[str]:
+    """Export staged files to Android MediaStore (APK) or trigger Termux media scan."""
+    file_list = [p for p in paths if p and p.exists()]
+    if not file_list:
+        return []
+    exporter = _GALLERY_EXPORTER
+    if exporter is None:
+        scan_media(file_list, wait=False)
+        return []
+    errors: List[str] = []
+    for p in file_list:
+        try:
+            exporter(p)
+        except Exception as exc:
+            errors.append(f"{p.name}: {exc}")
+        finally:
+            try:
+                if p.exists():
+                    p.unlink()
+            except OSError:
+                pass
+    return errors
 
 
 def has_cmd(name: str) -> bool:

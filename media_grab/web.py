@@ -5,6 +5,7 @@ import gc
 import io
 import json
 import os
+import pkgutil
 import secrets
 import socket
 import threading
@@ -30,8 +31,14 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 
 def _load_static_bytes(filename: str) -> bytes:
-    """Load a static web UI asset verbatim as bytes."""
-    return (_STATIC_DIR / filename).read_bytes()
+    """Load a static web UI asset verbatim as bytes (works from filesystem and zip/Chaquopy)."""
+    fp = _STATIC_DIR / filename
+    if fp.is_file():
+        return fp.read_bytes()
+    data = pkgutil.get_data("media_grab", f"static/{filename}")
+    if data is not None:
+        return data
+    raise FileNotFoundError(f"Static asset not found: {filename}")
 
 
 APP_ICON_SVG_BYTES = _load_static_bytes("icon.svg")
@@ -435,7 +442,9 @@ def _save_job_to_output(
                     on_asset_done(sa.asset_id, False, 0)
 
     if saved:
-        android.scan_media(saved, wait=False)
+        export_errs = android.export_saved_files(saved)
+        if export_errs:
+            errors.extend(export_errs)
     return saved, errors
 
 
@@ -877,7 +886,12 @@ def make_handler(state: WebAppState):
                                 on_asset_progress=lambda aid, done, tot: state.save_tasks.update_progress(t_id, aid, done, tot),
                                 on_asset_done=lambda aid, ok, sz: state.save_tasks.mark_asset_done(t_id, aid, ok, sz),
                             )
-                        state.save_tasks.finish(t_id, len(saved), c.output_dir.name, errs)
+                        state.save_tasks.finish(
+                            t_id,
+                            len(saved),
+                            android.get_gallery_display_dir() or c.output_dir.name,
+                            errs,
+                        )
                     except Exception as exc:
                         state.save_tasks.fail(t_id, f"保存异常: {exc}")
 
@@ -925,7 +939,7 @@ def make_handler(state: WebAppState):
                         "ok": True,
                         "saved": len(saved),
                         "total": len(target_assets),
-                        "dir": cfg.output_dir.name,
+                        "dir": android.get_gallery_display_dir() or cfg.output_dir.name,
                         "errors": errs,
                     },
                     close_conn=True,
@@ -1115,6 +1129,30 @@ class ReusableThreadingHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
     request_queue_size = 64
+
+
+def start_embedded_server(
+    config_dir: Optional[Path] = None,
+    host: str = "127.0.0.1",
+    port: int = 0,
+) -> Tuple[ReusableThreadingHTTPServer, int, WebAppState]:
+    """Start an in-process background web server (used by the standalone Android APK)."""
+    state = WebAppState(
+        config_dir=config_dir,
+        can_shutdown=False,
+        hibernate_only=False,
+        prewarm_on_wake=True,
+        prefetch_thumbs=True,
+    )
+    srv = ReusableThreadingHTTPServer((host, port), make_handler(state))
+    state.server = srv
+    actual_port = int(srv.server_address[1])
+
+    with state._lock:
+        state._last_prewarm = time.monotonic()
+    threading.Thread(target=_prewarm_extractors, args=(state.config_dir,), daemon=True).start()
+    threading.Thread(target=srv.serve_forever, daemon=True, name="media-grab-embedded-web").start()
+    return srv, actual_port, state
 
 
 def serve(

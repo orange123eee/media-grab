@@ -1,0 +1,111 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "media_grab/**"
+      - "android/**"
+      - ".github/workflows/build-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run Python unit tests
+        run: |
+          python3 -B -m compileall -q media_grab tests
+          python3 -B -m unittest discover -s tests -v
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Prepare optional release keystore from Secrets
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build arm64-v8a Release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          rm -rf android/app/src/main/python/media_grab
+          cp -r media_grab android/app/src/main/python/media_grab
+          find android/app/src/main/python/media_grab -name "__pycache__" -type d -exec rm -rf {} +
+          PY_BIN="$(which python3)"
+          VCODE=$((100 + GITHUB_RUN_NUMBER))
+          VNAME="1.0.${GITHUB_RUN_NUMBER}"
+          gradle -p android assembleRelease \
+            -PbuildPython="$PY_BIN" \
+            -PversionCode="$VCODE" \
+            -PversionName="$VNAME" \
+            --no-daemon --stacktrace
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/MediaGrab-arm64-v8a.apk
+          ls -lh dist/MediaGrab-arm64-v8a.apk
+          sha256sum dist/MediaGrab-arm64-v8a.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MediaGrab-arm64-v8a-apk
+          path: dist/MediaGrab-arm64-v8a.apk
+          retention-days: 30
+
+      - name: Publish to GitHub Releases (latest)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest"
+          VNAME="1.0.${GITHUB_RUN_NUMBER}"
+          TITLE="无水印提取 MediaGrab Android APK (v${VNAME})"
+          NOTES=$(cat <<EOF
+          独立安卓 APK（arm64-v8a，内置 Python 引擎，无需安装 Termux 或 X浏览器）。
+
+          - 构建提交: \`${GITHUB_SHA::7}\`
+          - 支持平台: 抖音 / 小红书 / B站（含分P）/ X / 通用网页
+          - 原生特性: 打开或切回 App 自动检测剪贴板新链接、支持系统「分享 → 无水印提取」、直接保存到相册 \`DCIM/MediaGrab\`
+
+          直接下载下方 \`MediaGrab-arm64-v8a.apk\` 安装或覆盖更新即可。
+          EOF
+          )
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
+            gh release upload "$TAG" dist/MediaGrab-arm64-v8a.apk --clobber
+          else
+            gh release create "$TAG" dist/MediaGrab-arm64-v8a.apk --title "$TITLE" --notes "$NOTES" --latest
+          fi

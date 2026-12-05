@@ -4,4 +4,10 @@ __pycache__/
 cookies.txt
 douyin_cookies.txt
 xhs_cookies.txt
+bilibili_cookies.txt
 config.json
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/app/src/main/python/media_grab/

@@ -660,8 +660,56 @@ class TestBilibiliAndGenericConfigIntegration(unittest.TestCase):
             "/api/save-status/",
             "ep-strip",
             "meta-pills",
+            "MediaGrabNative",
+            "__onNativeClipboardLink",
+            "__onNativeSharedText",
+            "__handleNativeBack",
+            "autoClipChk",
         ):
             self.assertIn(token, html)
+
+    def test_embedded_server_and_android_gallery_exporter_hook(self):
+        import os
+        import urllib.request
+        from media_grab import android as mg_android
+        from media_grab.web import start_embedded_server
+
+        exported: List[str] = []
+        with tempfile.TemporaryDirectory() as td:
+            cfg_dir = Path(td) / "cfg"
+            stg_dir = Path(td) / "stg"
+            stg_dir.mkdir(parents=True, exist_ok=True)
+            old_out = os.environ.get("MEDIA_GRAB_OUTPUT_DIR")
+            os.environ["MEDIA_GRAB_OUTPUT_DIR"] = str(stg_dir)
+            try:
+                cfg = load_config(cfg_dir)
+                self.assertEqual(cfg.output_dir, stg_dir)
+
+                mg_android.set_gallery_exporter(lambda p: exported.append(p.name), display_dir="DCIM/MediaGrab")
+                self.assertEqual(mg_android.get_gallery_display_dir(), "DCIM/MediaGrab")
+
+                sample = stg_dir / "clip.mp4"
+                sample.write_bytes(b"1234")
+                errs = mg_android.export_saved_files([sample])
+                self.assertEqual(errs, [])
+                self.assertEqual(exported, ["clip.mp4"])
+                self.assertFalse(sample.exists())
+
+                srv, port, _state = start_embedded_server(config_dir=cfg_dir, host="127.0.0.1", port=0)
+                try:
+                    with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/config", timeout=5) as r:
+                        data = json.loads(r.read().decode("utf-8"))
+                    self.assertFalse(data["can_shutdown"])
+                    self.assertIn("bilibili_cookie_set", data)
+                finally:
+                    srv.shutdown()
+                    srv.server_close()
+            finally:
+                mg_android.set_gallery_exporter(None)
+                if old_out is None:
+                    os.environ.pop("MEDIA_GRAB_OUTPUT_DIR", None)
+                else:
+                    os.environ["MEDIA_GRAB_OUTPUT_DIR"] = old_out
 
     def test_web_async_save_progress_and_extract_meta(self):
         payload_mp4 = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00" + (b"A" * 160000)

@@ -3,6 +3,7 @@
 import gzip
 import http.client
 import json
+import os
 import re
 import select
 import ssl
@@ -419,7 +420,23 @@ class ConnectionPool:
             self._close_quiet(conn)
 
 
-_DEFAULT_SSL_CTX = ssl.create_default_context()
+def _build_default_ssl_context() -> ssl.SSLContext:
+    """Build an SSL context using SSL_CERT_FILE or certifi (Android/Chaquopy) when available."""
+    env_ca = os.environ.get("SSL_CERT_FILE", "").strip()
+    if env_ca and Path(env_ca).is_file():
+        return ssl.create_default_context(cafile=env_ca)
+    try:
+        import certifi  # type: ignore[import-not-found]
+
+        ca = certifi.where()
+        if ca and Path(ca).is_file():
+            return ssl.create_default_context(cafile=ca)
+    except Exception:
+        pass
+    return ssl.create_default_context()
+
+
+_DEFAULT_SSL_CTX = _build_default_ssl_context()
 _DEFAULT_POOL = ConnectionPool(max_per_key=8, max_total=32, idle_ttl=45.0)
 
 

@@ -538,6 +538,10 @@
       <span>同时提取图集里的实况照片短视频</span>
       <span class="sw"><input type="checkbox" id="liveChk" checked><span class="sw-track"></span></span>
     </label>
+    <label class="chk" id="autoClipRow" style="display:none">
+      <span>打开/切回 App 自动检测剪贴板新链接</span>
+      <span class="sw"><input type="checkbox" id="autoClipChk" checked><span class="sw-track"></span></span>
+    </label>
     <div class="row">
       <button type="button" id="clrCkBtn" style="flex:1">清空 Cookie</button>
       <button type="button" class="pri" id="saveCfgBtn">保存设置</button>
@@ -567,6 +571,9 @@
 <script>
 const $ = id => document.getElementById(id);
 const HIST_KEY = 'mg_history_v1';
+const AUTO_CLIP_KEY = 'mg_auto_clip_v1';
+const NATIVE = window.MediaGrabNative || null;
+const IS_NATIVE_APP = !!(NATIVE && typeof NATIVE.isApp === 'function' && NATIVE.isApp());
 let busy = false;
 let serverOnline = false;
 let connEpoch = 0;
@@ -643,12 +650,13 @@ function showToast(msg) {
 function setOnline(ok, txt) {
   serverOnline = !!ok;
   $('statusDot').className = 'dot ' + (ok ? 'on' : 'off');
-  $('statusTxt').textContent = txt || (ok ? '按需服务就绪 · 关页自动停止' : '未连接本地服务');
+  const okDefault = IS_NATIVE_APP ? '内置引擎就绪 · 独立运行' : '按需服务就绪 · 关页自动停止';
+  $('statusTxt').textContent = txt || (ok ? okDefault : '未连接本地服务');
 }
 
 function showWakeBanner(show) {
   const box = $('wakeBox');
-  if (box) box.style.display = show ? 'block' : 'none';
+  if (box) box.style.display = (show && !IS_NATIVE_APP) ? 'block' : 'none';
 }
 
 function stopReconnect() {
@@ -662,7 +670,7 @@ function markOnline() {
   lastOkAt = performance.now();
   stopReconnect();
   showWakeBanner(false);
-  setOnline(true, '按需服务就绪 · 关页自动停止');
+  setOnline(true, IS_NATIVE_APP ? '内置引擎就绪 · 独立运行' : '按需服务就绪 · 关页自动停止');
 }
 
 function scheduleReconnect(delayMs = 900) {
@@ -726,8 +734,11 @@ function hideDock() {
 
 async function copyText(txt, okMsg, failMsg = '复制失败，请手动长按复制') {
   let ok = false;
+  if (IS_NATIVE_APP && typeof NATIVE.writeClipboard === 'function') {
+    try { ok = !!NATIVE.writeClipboard(String(txt || '')); } catch (e) {}
+  }
   try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
+    if (!ok && navigator.clipboard && navigator.clipboard.writeText) {
       await navigator.clipboard.writeText(txt);
       ok = true;
     }
@@ -1885,6 +1896,20 @@ $('inp').addEventListener('paste', () => {
 });
 
 $('pasteBtn').addEventListener('click', async () => {
+  if (IS_NATIVE_APP && typeof NATIVE.readClipboard === 'function') {
+    try {
+      const ntxt = String(NATIVE.readClipboard() || '').trim();
+      if (ntxt) {
+        $('inp').value = ntxt;
+        updateDetectBar();
+        runExtract(ntxt);
+        return;
+      }
+      setHint('剪贴板是空的，请先复制需要提取的视频或网页链接。');
+      showToast('剪贴板是空的');
+      return;
+    } catch (e) {}
+  }
   try {
     if (navigator.clipboard && navigator.clipboard.readText) {
       const txt = await navigator.clipboard.readText();
@@ -1946,11 +1971,47 @@ async function refreshCfgStatus(fast = false) {
 
 refreshCfgStatus(true);
 
-if ('serviceWorker' in navigator) {
+if (!IS_NATIVE_APP && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').then((reg) => {
     try { reg.update(); } catch (e) {}
   }).catch(() => {});
 }
+
+function isAutoClipEnabled() {
+  try { return localStorage.getItem(AUTO_CLIP_KEY) !== '0'; } catch (e) { return true; }
+}
+
+if (IS_NATIVE_APP && $('autoClipRow')) {
+  $('autoClipRow').style.display = '';
+  if ($('autoClipChk')) $('autoClipChk').checked = isAutoClipEnabled();
+}
+
+window.__onNativeClipboardLink = function(rawText, extractedUrl) {
+  if (!IS_NATIVE_APP || !isAutoClipEnabled() || busy) return false;
+  const txt = String(rawText || extractedUrl || '').trim();
+  if (!txt) return false;
+  $('inp').value = txt;
+  updateDetectBar();
+  showToast('检测到剪贴板新链接，正在自动提取…');
+  runExtract(txt);
+  return true;
+};
+
+window.__onNativeSharedText = function(rawText) {
+  const txt = String(rawText || '').trim();
+  if (!txt) return false;
+  $('inp').value = txt;
+  updateDetectBar();
+  showToast('已接收分享链接，正在提取…');
+  runExtract(txt);
+  return true;
+};
+
+window.__handleNativeBack = function() {
+  if ($('lb').classList.contains('open')) { closeLightbox(); return true; }
+  if ($('cfgModal').classList.contains('open')) { closeCfg(); return true; }
+  return false;
+};
 
 function sendHeartbeat() {
   fetch('/api/heartbeat', { method: 'POST', keepalive: true, cache: 'no-store' })
@@ -2041,6 +2102,9 @@ $('cfgClose').addEventListener('click', () => closeCfg());
 $('cfgModal').addEventListener('click', e => { if (e.target === $('cfgModal')) closeCfg(); });
 
 $('saveCfgBtn').addEventListener('click', async () => {
+  if ($('autoClipChk')) {
+    try { localStorage.setItem(AUTO_CLIP_KEY, $('autoClipChk').checked ? '1' : '0'); } catch (e) {}
+  }
   const payload = { save_live_photo_video: $('liveChk').checked };
   if ($('xhsCk').value.trim()) payload.xhs_cookie = $('xhsCk').value.trim();
   if ($('dyCk').value.trim()) payload.douyin_cookie = $('dyCk').value.trim();

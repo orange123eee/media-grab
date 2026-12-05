@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.MediaGrab" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowBackground">#06090F</item>
+        <item name="android:statusBarColor">#06090F</item>
+        <item name="android:navigationBarColor">#06090F</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="colorPrimary">#3B82F6</item>
+        <item name="colorPrimaryDark">#06090F</item>
+        <item name="colorAccent">#38BDF8</item>
+    </style>
+</resources>
