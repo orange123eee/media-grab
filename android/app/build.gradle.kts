@@ -29,9 +29,9 @@ android {
             val ksFile = if (!envKs.isNullOrBlank()) File(envKs) else defaultKs
             if (ksFile.exists()) {
                 storeFile = ksFile
-                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD") ?: "mediagrab"
-                keyAlias = System.getenv("ANDROID_KEY_ALIAS") ?: "mediagrab"
-                keyPassword = System.getenv("ANDROID_KEY_PASSWORD") ?: "mediagrab"
+                storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD").takeUnless { it.isNullOrBlank() } ?: "mediagrab"
+                keyAlias = System.getenv("ANDROID_KEY_ALIAS").takeUnless { it.isNullOrBlank() } ?: "mediagrab"
+                keyPassword = System.getenv("ANDROID_KEY_PASSWORD").takeUnless { it.isNullOrBlank() } ?: "mediagrab"
             }
         }
     }
