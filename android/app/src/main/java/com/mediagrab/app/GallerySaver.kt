@@ -190,9 +190,7 @@ class GallerySaver(context: Context) {
             lo = probe
             step *= 2
         }
-        if (best == null) {
-            return null
-        }
+        var currentBest: Triple<Uri, String, Int> = best ?: return null
         var left = lo + 1
         var right = hi - 1
         while (left <= right) {
@@ -200,16 +198,16 @@ class GallerySaver(context: Context) {
             val res = tryInsertExactNumericImage(resolver, collection, relPath, mime, mid, ext)
             if (res != null) {
                 try {
-                    resolver.delete(best.first, null, null)
+                    resolver.delete(currentBest.first, null, null)
                 } catch (_: Exception) {
                 }
-                best = Triple(res.first, res.second, mid)
+                currentBest = Triple(res.first, res.second, mid)
                 right = mid - 1
             } else {
                 left = mid + 1
             }
         }
-        return best
+        return currentBest
     }
 
     /** Called by Python (Chaquopy) or Kotlin to save a staged file into DCIM/MediaGrab or Downloads/MediaGrab. */
