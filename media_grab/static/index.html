@@ -200,7 +200,16 @@
   .hint { margin-top: 10px; font-size: 12px; color: var(--muted); min-height: 17px; line-height: 1.5; }
   .err { display: none; margin-top: 11px; padding: 12px 13px; border-radius: 14px; background: rgba(251, 113, 133, .11); border: 1px solid rgba(251, 113, 133, .34); color: #fecdd3; font-size: 13px; line-height: 1.5; }
   .err.show { display: block; animation: detectIn .24s var(--ease-spring) both; }
-  .err button { min-height: 34px; padding: 0 12px; font-size: 12px; margin-top: 9px; border-radius: 10px; }
+  .err-acts { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
+  .err button { min-height: 34px; padding: 0 12px; font-size: 12px; margin-top: 0; border-radius: 10px; }
+  .err button.err-retry { background: rgba(59, 130, 246, .24); border-color: rgba(96, 165, 250, .48); color: #dbeafe; }
+  .seq-box { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 12px; margin-bottom: 12px; border-radius: 13px; background: rgba(255, 255, 255, .035); border: 1px solid rgba(255, 255, 255, .08); }
+  .seq-meta { flex: 1; min-width: 0; }
+  .seq-meta .seq-ttl { font-size: 13px; color: var(--text); display: flex; align-items: center; gap: 7px; }
+  .seq-meta .seq-badge { font-size: 11.5px; font-weight: 700; padding: 1.5px 7px; border-radius: 999px; background: rgba(56, 189, 248, .18); color: #7dd3fc; font-variant-numeric: tabular-nums; }
+  .seq-meta .seq-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
+  .seq-inp { width: 88px; min-height: 36px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .14); background: rgba(8, 13, 24, .92); color: var(--text); font: 600 13.5px/1 inherit; padding: 0 10px; text-align: center; font-variant-numeric: tabular-nums; }
+  .seq-inp:focus { outline: none; border-color: rgba(96, 165, 250, .75); }
   .skel-card { display: none; }
   .skel-card.show { display: block; animation: cardIn .26s var(--ease-spring) both; }
   .skel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 13px; }
@@ -618,6 +627,13 @@
       <span>打开/切回 App 自动检测剪贴板新链接</span>
       <span class="sw"><input type="checkbox" id="autoClipChk" checked><span class="sw-track"></span></span>
     </label>
+    <div class="seq-box">
+      <div class="seq-meta">
+        <div class="seq-ttl"><span>图片纯数字编号</span><span class="seq-badge" id="nextSeqSt">01</span></div>
+        <div class="seq-sub">下载图片自动按 01、02、03 累加且重启不重置；自动避开相册已有编号，也可手动调大起始号。</div>
+      </div>
+      <input type="number" id="nextSeqInp" class="seq-inp" min="1" max="999999" inputmode="numeric" placeholder="01" aria-label="下一张图片编号">
+    </div>
     <div class="row">
       <button type="button" id="clrCkBtn" style="flex:1">清空 Cookie</button>
       <button type="button" class="pri" id="saveCfgBtn">保存设置</button>
@@ -759,12 +775,34 @@ function scheduleReconnect(delayMs = 900) {
   }, delayMs);
 }
 
+let lastErrMsg = '';
 function showErr(msg) {
   const el = $('err');
+  lastErrMsg = String(msg || '');
   if (!msg) { el.classList.remove('show'); el.innerHTML = ''; return; }
   haptic('error');
   const needCk = /cookie|风控|验证|登录/i.test(msg);
-  el.innerHTML = esc(msg) + (needCk ? '<div><button type="button" onclick="openCfg()">去配置 Cookie</button></div>' : '');
+  const hasUrl = !!(($('inp') && $('inp').value.trim()) || '');
+  el.innerHTML = '<div>' + esc(msg) + '</div><div class="err-acts">'
+    + (hasUrl ? '<button type="button" class="err-retry" id="errRetryBtn">重新提取</button>' : '')
+    + (needCk ? '<button type="button" onclick="openCfg()">去配置 Cookie</button>' : '')
+    + '<button type="button" id="errCopyBtn">复制报错</button>'
+    + '</div>';
+  const retryBtn = $('errRetryBtn');
+  if (retryBtn) {
+    retryBtn.addEventListener('click', () => {
+      if (!busy) runExtract();
+    });
+  }
+  const copyBtn = $('errCopyBtn');
+  if (copyBtn) {
+    copyBtn.addEventListener('click', () => {
+      const ver = (IS_NATIVE_APP && typeof NATIVE.getAppVersion === 'function') ? ('v' + NATIVE.getAppVersion()) : 'web';
+      const rawIn = ($('inp') && $('inp').value.trim()) || '';
+      const diag = '[MediaGrab ' + ver + ']\n输入: ' + rawIn + '\n报错: ' + lastErrMsg;
+      copyText(diag, '已复制报错信息');
+    });
+  }
   el.classList.add('show');
 }
 
@@ -2058,6 +2096,11 @@ async function refreshCfgStatus(fast = false) {
       $('biliSt').className = c.bilibili_cookie_set ? '' : 'off';
     }
     $('liveChk').checked = !!c.save_live_photo_video;
+    if (c.next_image_seq != null) {
+      const seqStr = String(Math.max(1, Number(c.next_image_seq) || 1)).padStart(2, '0');
+      if ($('nextSeqSt')) $('nextSeqSt').textContent = '下一张 ' + seqStr;
+      if ($('nextSeqInp') && !$('nextSeqInp').value) $('nextSeqInp').placeholder = seqStr;
+    }
     $('stopBtn').style.display = c.can_shutdown ? '' : 'none';
     manualStopped = false;
     markOnline();
@@ -2214,10 +2257,15 @@ $('saveCfgBtn').addEventListener('click', async () => {
   if ($('xhsCk').value.trim()) payload.xhs_cookie = $('xhsCk').value.trim();
   if ($('dyCk').value.trim()) payload.douyin_cookie = $('dyCk').value.trim();
   if ($('biliCk') && $('biliCk').value.trim()) payload.bilibili_cookie = $('biliCk').value.trim();
+  if ($('nextSeqInp') && $('nextSeqInp').value.trim()) {
+    const seqNum = parseInt($('nextSeqInp').value.trim(), 10);
+    if (isFinite(seqNum) && seqNum >= 1) payload.next_image_seq = seqNum;
+  }
   await fetchJsonWithRetry('/api/config', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) }, 8000, 1);
   $('xhsCk').value = '';
   $('dyCk').value = '';
   if ($('biliCk')) $('biliCk').value = '';
+  if ($('nextSeqInp')) $('nextSeqInp').value = '';
   await refreshCfgStatus();
   closeCfg();
   haptic('success');

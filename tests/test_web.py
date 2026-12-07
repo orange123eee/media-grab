@@ -127,16 +127,14 @@ class WebServerTests(unittest.TestCase):
             self.assertEqual(mst, 200)
             self.assertEqual(mbody, png_bytes)
             self.assertIn("attachment", mhdrs.get("Content-Disposition", ""))
-            self.assertIn(".png", mhdrs.get("Content-Disposition", ""))
+            self.assertIn('filename="01.png"', mhdrs.get("Content-Disposition", ""))
 
             zst, zhdrs, zbody = self._req(data["zip_url"])
             self.assertEqual(zst, 200)
             self.assertEqual(zhdrs.get("Content-Type"), "application/zip")
             with zipfile.ZipFile(io.BytesIO(zbody)) as zf:
                 names = sorted(zf.namelist())
-                self.assertEqual(len(names), 2)
-                self.assertTrue(any(n.endswith("_01.png") for n in names))
-                self.assertTrue(any(n.endswith("_02.jpg") for n in names))
+                self.assertEqual(names, ["02.png", "03.jpg"])
 
     def test_config_roundtrip(self):
         st, _, raw = self._req("/api/config")
@@ -194,7 +192,8 @@ class WebServerTests(unittest.TestCase):
         self.assertTrue(sdata["ok"])
         self.assertEqual(sdata["saved"], 1)
         self.assertEqual(mock_scan.call_count, 1)
-        self.assertTrue((out_dir / "douyin_本地直存_dy99.jpg").is_file())
+        self.assertTrue((out_dir / "01.jpg").is_file())
+        self.assertTrue((self.cfg_dir / "image_seq.json").is_file())
 
         dst, _, draw = self._req("/api/shutdown", method="POST")
         self.assertEqual(dst, 200)

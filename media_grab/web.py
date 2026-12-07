@@ -25,6 +25,7 @@ from . import android
 from .config import DEFAULT_CONFIG_DIR, Config, load_config
 from .extractors import ExtractResult, ExtractionError, MediaAsset, extract
 from .http_client import HttpClient, HttpError, close_idle_connections
+from .naming import allocate_image_stems, get_next_image_seq, set_next_image_seq
 from .utils import dedupe_keep_order, extract_url, sanitize_filename
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -223,14 +224,42 @@ def _filter_job_assets(job: StoredJob, selected_ids: Optional[Sequence[str]]) ->
     return [sa for sa in job.assets if sa.asset_id in wanted]
 
 
+def _assign_asset_stems(
+    assets: Sequence[StoredAsset],
+    config_dir: Optional[Path] = None,
+    output_dir: Optional[Path] = None,
+) -> Dict[str, str]:
+    """Assign consecutive persistent numeric stems (01, 02, ...) to images in visual order."""
+    ordered = sorted(assets, key=lambda a: a.index)
+    image_assets = [sa for sa in ordered if sa.asset.kind == "image"]
+    img_stems = allocate_image_stems(len(image_assets), config_dir=config_dir, output_dir=output_dir)
+
+    stems: Dict[str, str] = {}
+    img_stem_by_index: Dict[int, str] = {}
+    for sa, num_stem in zip(image_assets, img_stems):
+        stems[sa.asset_id] = num_stem
+        img_stem_by_index[sa.index] = num_stem
+
+    for sa in ordered:
+        if sa.asset_id in stems:
+            continue
+        if sa.asset.kind == "live_video" and sa.pair_index in img_stem_by_index:
+            stems[sa.asset_id] = f"{img_stem_by_index[sa.pair_index]}_live"
+        else:
+            stems[sa.asset_id] = sa.stem
+    return stems
+
+
 def _build_zip_bytes(
     job: StoredJob,
     store: JobStore,
     client: HttpClient,
     config: Config,
     target_assets: Optional[List[StoredAsset]] = None,
+    config_dir: Optional[Path] = None,
 ) -> Tuple[str, bytes]:
     assets = list(job.assets) if target_assets is None else list(target_assets)
+    stem_map = _assign_asset_stems(assets, config_dir=config_dir, output_dir=config.output_dir)
     buf = io.BytesIO()
     files: List[Tuple[int, str, bytes]] = []
 
@@ -243,7 +272,7 @@ def _build_zip_bytes(
             headers=sa.asset.headers,
             mobile=sa.asset.mobile,
         )
-        return sa.index, f"{sa.stem}{ext}", data
+        return sa.index, f"{stem_map[sa.asset_id]}{ext}", data
 
     workers = min(config.max_workers, max(1, len(assets)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -398,9 +427,14 @@ def _save_job_to_output(
     target_assets: Optional[List[StoredAsset]] = None,
     on_asset_progress: Optional[Any] = None,
     on_asset_done: Optional[Any] = None,
+    config_dir: Optional[Path] = None,
 ) -> Tuple[List[Path], List[str]]:
-    assets = list(job.assets) if target_assets is None else list(target_assets)
-    saved: List[Path] = []
+    assets = sorted(
+        list(job.assets) if target_assets is None else list(target_assets),
+        key=lambda a: a.index,
+    )
+    stem_map = _assign_asset_stems(assets, config_dir=config_dir, output_dir=config.output_dir)
+    saved_pairs: List[Tuple[int, Path]] = []
     errors: List[str] = []
 
     def _dl(sa: StoredAsset) -> Path:
@@ -408,7 +442,7 @@ def _save_job_to_output(
         cb = (lambda done, tot, aid=sa.asset_id: on_asset_progress(aid, done, tot)) if on_asset_progress else None
         kwargs: Dict[str, Any] = {
             "dest_dir": config.output_dir,
-            "stem": sa.stem,
+            "stem": stem_map[sa.asset_id],
             "default_ext": sa.asset.default_ext,
             "expected_prefix": expected,
             "headers": sa.asset.headers,
@@ -429,7 +463,7 @@ def _save_job_to_output(
             sa = futs[fut]
             try:
                 path = fut.result()
-                saved.append(path)
+                saved_pairs.append((sa.index, path))
                 if on_asset_done is not None:
                     try:
                         fsize = path.stat().st_size if path.exists() else 0
@@ -441,6 +475,8 @@ def _save_job_to_output(
                 if on_asset_done is not None:
                     on_asset_done(sa.asset_id, False, 0)
 
+    saved_pairs.sort(key=lambda pair: pair[0])
+    saved = [p for _, p in saved_pairs]
     if saved:
         export_errs = android.export_saved_files(saved)
         if export_errs:
@@ -720,6 +756,7 @@ def make_handler(state: WebAppState):
                         "save_live_photo_video": cfg.save_live_photo_video,
                         "can_shutdown": state.can_shutdown,
                         "output_dir": str(cfg.output_dir),
+                        "next_image_seq": get_next_image_seq(config_dir=state.config_dir, output_dir=cfg.output_dir),
                     },
                     close_conn=True,
                 )
@@ -843,6 +880,13 @@ def make_handler(state: WebAppState):
                     self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "请求 JSON 格式有误"}, close_conn=True)
                     return
                 _save_web_config(payload, state.config_dir)
+                if "next_image_seq" in payload and payload["next_image_seq"] is not None:
+                    try:
+                        seq_val = int(payload["next_image_seq"])
+                        if seq_val >= 1:
+                            set_next_image_seq(seq_val, config_dir=state.config_dir)
+                    except (TypeError, ValueError):
+                        pass
                 self._send_json(HTTPStatus.OK, {"ok": True}, close_conn=True)
                 return
 
@@ -885,6 +929,7 @@ def make_handler(state: WebAppState):
                                 target_assets=t_assets,
                                 on_asset_progress=lambda aid, done, tot: state.save_tasks.update_progress(t_id, aid, done, tot),
                                 on_asset_done=lambda aid, ok, sz: state.save_tasks.mark_asset_done(t_id, aid, ok, sz),
+                                config_dir=state.config_dir,
                             )
                         state.save_tasks.finish(
                             t_id,
@@ -929,7 +974,14 @@ def make_handler(state: WebAppState):
                     return
                 cfg, client = state.client()
                 with state.busy():
-                    saved, errs = _save_job_to_output(job, state.store, client, cfg, target_assets=target_assets)
+                    saved, errs = _save_job_to_output(
+                        job,
+                        state.store,
+                        client,
+                        cfg,
+                        target_assets=target_assets,
+                        config_dir=state.config_dir,
+                    )
                 if not saved:
                     self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": "; ".join(errs) or "保存失败"}, close_conn=True)
                     return
@@ -997,7 +1049,7 @@ def make_handler(state: WebAppState):
                     owns_slot, slot_ev = state.store.acquire_thumb_slot(sa.asset_id)
 
             try:
-                _, client = state.client()
+                cfg, client = state.client()
                 expected = (
                     "image"
                     if use_thumb
@@ -1042,8 +1094,17 @@ def make_handler(state: WebAppState):
                             self.send_header("Accept-Ranges", stream.accept_ranges)
                         if as_download:
                             ext = sa.resolved_ext or stream.ext
-                            fname = f"{sa.stem}{ext}"
-                            ascii_fb = f"media_{sa.index}{ext}"
+                            if sa.asset.kind == "image" and not range_hdr:
+                                num_stem = allocate_image_stems(
+                                    1,
+                                    config_dir=state.config_dir,
+                                    output_dir=cfg.output_dir,
+                                )[0]
+                                fname = f"{num_stem}{ext}"
+                                ascii_fb = fname
+                            else:
+                                fname = f"{sa.stem}{ext}"
+                                ascii_fb = f"media_{sa.index}{ext}"
                             self.send_header(
                                 "Content-Disposition",
                                 f"attachment; filename=\"{ascii_fb}\"; filename*=UTF-8''{quote(fname)}",
@@ -1086,7 +1147,14 @@ def make_handler(state: WebAppState):
             cfg, client = state.client()
             try:
                 with state.busy():
-                    zip_name, zip_bytes = _build_zip_bytes(job, state.store, client, cfg, target_assets=target_assets)
+                    zip_name, zip_bytes = _build_zip_bytes(
+                        job,
+                        state.store,
+                        client,
+                        cfg,
+                        target_assets=target_assets,
+                        config_dir=state.config_dir,
+                    )
             except Exception as e:
                 self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": f"打包失败: {e}"})
                 return

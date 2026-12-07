@@ -8,6 +8,7 @@ from typing import Callable, Iterable, List, Optional, Tuple
 
 _GALLERY_EXPORTER: Optional[Callable[[Path], None]] = None
 _GALLERY_DISPLAY_DIR: str = ""
+_IMAGE_SEQ_FLOOR_PROVIDER: Optional[Callable[[], int]] = None
 
 
 def set_gallery_exporter(exporter: Optional[Callable[[Path], None]], display_dir: str = "DCIM/MediaGrab") -> None:
@@ -15,6 +16,24 @@ def set_gallery_exporter(exporter: Optional[Callable[[Path], None]], display_dir
     global _GALLERY_EXPORTER, _GALLERY_DISPLAY_DIR
     _GALLERY_EXPORTER = exporter
     _GALLERY_DISPLAY_DIR = display_dir if exporter is not None else ""
+
+
+def set_image_seq_floor_provider(provider: Optional[Callable[[], int]]) -> None:
+    """Register a platform callback returning the highest existing numeric image seq on device."""
+    global _IMAGE_SEQ_FLOOR_PROVIDER
+    _IMAGE_SEQ_FLOOR_PROVIDER = provider
+
+
+def get_max_existing_image_seq() -> int:
+    """Query the registered platform provider (e.g. Android MediaStore) for existing numeric images."""
+    provider = _IMAGE_SEQ_FLOOR_PROVIDER
+    if provider is None:
+        return 0
+    try:
+        val = int(provider() or 0)
+        return val if val > 0 else 0
+    except Exception:
+        return 0
 
 
 def get_gallery_display_dir() -> str:

@@ -116,6 +116,13 @@ def _video_resolution_score(url: str) -> int:
     return int(m.group(1)) * int(m.group(2))
 
 
+def _safe_int(val: Any) -> int:
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return 0
+
+
 def _collect_video_variants(variants: Any, direct_url: str = "") -> List[str]:
     """Order direct MP4 stream variants from highest pixel resolution and bitrate down."""
     scored: List[Tuple[Tuple[int, int], str]] = []
@@ -130,10 +137,10 @@ def _collect_video_variants(variants: Any, direct_url: str = "") -> List[str]:
             is_mp4 = "mp4" in ct or ".mp4" in urlparse(u).path.lower()
             if not is_mp4:
                 continue
-            br = int(v.get("bitrate") or 0)
+            br = _safe_int(v.get("bitrate"))
             px = max(
                 _video_resolution_score(u),
-                int(v.get("width") or 0) * int(v.get("height") or 0),
+                _safe_int(v.get("width")) * _safe_int(v.get("height")),
             )
             scored.append(((px, br), u))
 
@@ -169,23 +176,33 @@ def parse_fxtwitter_tweet(payload: Dict[str, Any], preferred_id: str = "") -> Op
     )
 
     media_box = tweet.get("media")
-    if not isinstance(media_box, dict) and isinstance(tweet.get("quote"), dict):
+    has_direct_media = isinstance(media_box, dict) and any(
+        media_box.get(k) for k in ("all", "photos", "videos", "external")
+    )
+    if not has_direct_media and isinstance(tweet.get("quote"), dict):
         quote_media = tweet["quote"].get("media")
-        if isinstance(quote_media, dict):
+        if isinstance(quote_media, dict) and any(
+            quote_media.get(k) for k in ("all", "photos", "videos", "external")
+        ):
             media_box = quote_media
-    if not isinstance(media_box, dict):
-        return None
+            has_direct_media = True
 
     entries: List[Dict[str, Any]] = []
-    if isinstance(media_box.get("all"), list) and media_box["all"]:
-        entries = [e for e in media_box["all"] if isinstance(e, dict)]
-    else:
-        for p in media_box.get("photos") or []:
-            if isinstance(p, dict):
-                entries.append(dict(p, type=p.get("type") or "photo"))
-        for v in media_box.get("videos") or []:
-            if isinstance(v, dict):
-                entries.append(dict(v, type=v.get("type") or "video"))
+    if has_direct_media and isinstance(media_box, dict):
+        if isinstance(media_box.get("all"), list) and media_box["all"]:
+            entries = [e for e in media_box["all"] if isinstance(e, dict)]
+        else:
+            for p in media_box.get("photos") or []:
+                if isinstance(p, dict):
+                    entries.append(dict(p, type=p.get("type") or "photo"))
+            for v in media_box.get("videos") or []:
+                if isinstance(v, dict):
+                    entries.append(dict(v, type=v.get("type") or "video"))
+        ext_media = media_box.get("external")
+        if not entries and isinstance(ext_media, dict) and ext_media.get("url"):
+            ext_u = str(ext_media["url"])
+            if ".mp4" in urlparse(ext_u).path.lower():
+                entries.append({"type": "video", "url": ext_u})
 
     assets: List[MediaAsset] = []
     for item in entries:
@@ -220,6 +237,14 @@ def parse_fxtwitter_tweet(payload: Dict[str, Any], preferred_id: str = "") -> Op
                 )
             )
 
+    if not assets and isinstance(tweet.get("article"), dict):
+        art = tweet["article"]
+        cover = ((art.get("cover_media") or {}).get("media_info") or {}).get("original_img_url") or ""
+        if cover:
+            art_asset = _asset_from_x_photo(str(cover))
+            if art_asset:
+                assets.append(art_asset)
+
     if not assets:
         return None
 
@@ -240,9 +265,18 @@ def parse_syndication_tweet(payload: Dict[str, Any], preferred_id: str = "") -> 
     tweet = payload
     media_details = tweet.get("mediaDetails")
     if not isinstance(media_details, list) or not media_details:
+        for ent_key in ("extended_entities", "entities"):
+            ent = tweet.get(ent_key)
+            if isinstance(ent, dict) and isinstance(ent.get("media"), list) and ent["media"]:
+                media_details = ent["media"]
+                break
+    if not isinstance(media_details, list) or not media_details:
         quoted = tweet.get("quoted_tweet")
-        if isinstance(quoted, dict) and isinstance(quoted.get("mediaDetails"), list) and quoted["mediaDetails"]:
-            media_details = quoted["mediaDetails"]
+        if isinstance(quoted, dict):
+            if isinstance(quoted.get("mediaDetails"), list) and quoted["mediaDetails"]:
+                media_details = quoted["mediaDetails"]
+            elif isinstance(quoted.get("photos"), list) and quoted["photos"]:
+                tweet = dict(tweet, photos=quoted["photos"])
 
     item_id = _first_nonempty_text(tweet.get("id_str"), tweet.get("id"), preferred_id, "x")
     title = _first_nonempty_text(tweet.get("text"), tweet.get("full_text"))
@@ -421,10 +455,16 @@ def _resolve_status_url(url: str, client: HttpClient, timeout: int) -> Tuple[str
     if status_id:
         return screen_name, status_id
 
-    hop_timeout = min(max(1, int(timeout)), 5)
+    hop_timeout = min(max(4, int(timeout)), 8)
     curr = url
     for _ in range(4):
-        resp = client.get(curr, mobile=False, follow_redirects=False, timeout=hop_timeout)
+        try:
+            resp = client.get(curr, mobile=False, follow_redirects=False, timeout=hop_timeout)
+        except Exception:
+            try:
+                resp = client.get(curr, mobile=False, follow_redirects=False, timeout=hop_timeout)
+            except Exception:
+                break
         target = resp.headers.get("location") or resp.url or ""
         if target:
             full_loc = urljoin(curr, target)
@@ -553,7 +593,7 @@ def _put_cached_result(status_id: str, res: ExtractResult) -> None:
 
 def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
     """Fetch X (Twitter) tweet metadata concurrently from public endpoints and extract media."""
-    api_timeout = min(int(config.timeout), 6)
+    api_timeout = min(max(10, int(config.timeout)), 12)
     screen_name, status_id = _resolve_status_url(url, client, api_timeout)
     if not status_id:
         raise ExtractionError("未在链接里识别到 X 推文 ID（需要包含 /status/数字 的帖子链接）。")
@@ -574,6 +614,7 @@ def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
     fixup_url = f"https://api.fixupx.com/{user_part}/status/{status_id}"
 
     saw_tweet = False
+    saw_rich_mirror_tweet = False
 
     def _call_synd() -> Optional[ExtractResult]:
         nonlocal saw_tweet
@@ -593,14 +634,14 @@ def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
             saw_tweet = True
         return parse_syndication_tweet(data, status_id)
 
-    def _call_fx(target_url: str) -> Optional[ExtractResult]:
-        nonlocal saw_tweet
+    def _call_fx(target_url: str, use_browser_ua: bool = False) -> Optional[ExtractResult]:
+        nonlocal saw_tweet, saw_rich_mirror_tweet
+        hdrs = {"Accept": "application/json"}
+        if not use_browser_ua:
+            hdrs["User-Agent"] = "media-grab/1.0 (+https://github.com/orange123eee/media-grab)"
         resp = client.get(
             target_url,
-            headers={
-                "Accept": "application/json",
-                "User-Agent": "media-grab/1.0 (+https://github.com/orange123eee/media-grab)",
-            },
+            headers=hdrs,
             mobile=False,
             follow_redirects=True,
             timeout=api_timeout,
@@ -608,16 +649,17 @@ def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
         data = json.loads(resp.text())
         if isinstance(data, dict) and isinstance(data.get("tweet"), dict):
             saw_tweet = True
+            saw_rich_mirror_tweet = True
         return parse_fxtwitter_tweet(data, status_id)
 
-    def _call_vx() -> Optional[ExtractResult]:
-        nonlocal saw_tweet
+    def _call_vx(use_browser_ua: bool = False) -> Optional[ExtractResult]:
+        nonlocal saw_tweet, saw_rich_mirror_tweet
+        hdrs = {"Accept": "application/json"}
+        if not use_browser_ua:
+            hdrs["User-Agent"] = "media-grab/1.0 (+https://github.com/orange123eee/media-grab)"
         resp = client.get(
             vx_url,
-            headers={
-                "Accept": "application/json",
-                "User-Agent": "media-grab/1.0 (+https://github.com/orange123eee/media-grab)",
-            },
+            headers=hdrs,
             mobile=False,
             follow_redirects=True,
             timeout=api_timeout,
@@ -625,6 +667,7 @@ def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
         data = json.loads(resp.text())
         if isinstance(data, dict) and data.get("tweetID") and not data.get("error"):
             saw_tweet = True
+            saw_rich_mirror_tweet = True
         return parse_vxtwitter_tweet(data, status_id)
 
     res, errors = _run_parallel_first_hit([_call_synd, _call_vx, lambda: _call_fx(fx_url)])
@@ -633,18 +676,24 @@ def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
             _put_cached_result(status_id, res)
         return res
 
-    if not saw_tweet:
-        try:
-            res_fb = _call_fx(fixup_url)
-            if res_fb and res_fb.assets:
-                if use_cache:
-                    _put_cached_result(status_id, res_fb)
-                return res_fb
-        except Exception as e:
-            errors.append(str(e))
+    # Only skip fallback mirrors when all mirrors cleanly agreed the tweet has no media (no errors).
+    # Note: syndication strips media on sensitive/age-restricted tweets, so if rich mirrors errored, still try fixupx!
+    need_fallback = (not saw_tweet) or (bool(errors) and not saw_rich_mirror_tweet)
+    if need_fallback:
+        fb_tasks: List[Any] = [lambda: _call_fx(fixup_url)]
+        if errors and not saw_rich_mirror_tweet and use_cache:
+            fb_tasks.append(lambda: _call_fx(fx_url, use_browser_ua=True))
+            fb_tasks.append(lambda: _call_vx(use_browser_ua=True))
+        res_fb, fb_errors = _run_parallel_first_hit(fb_tasks)
+        errors.extend(fb_errors)
+        if res_fb and res_fb.assets:
+            if use_cache:
+                _put_cached_result(status_id, res_fb)
+            return res_fb
 
-    if saw_tweet or not errors:
+    if (saw_rich_mirror_tweet or (saw_tweet and not errors)):
         raise ExtractionError("该 X 推文中未检测到可提取的视频、GIF 或图片。")
+    err_hint = errors[0] if errors else "接口未返回媒体数据"
     raise ExtractionError(
-        f"未能获取该 X 推文的视频或图片（可能为仅关注者可见、受限或已删除内容：{errors[0]}）。"
+        f"未能获取该 X 推文的视频或图片（可能为仅关注者可见、年龄受限、网络波动或已删除：{err_hint}）。"
     )

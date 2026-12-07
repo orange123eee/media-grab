@@ -12,6 +12,7 @@ from . import android
 from .config import DEFAULT_CONFIG_DIR, load_config
 from .extractors import ExtractionError, extract
 from .http_client import HttpClient, HttpError
+from .naming import allocate_image_stems
 from .utils import extract_url, sanitize_filename
 
 
@@ -63,13 +64,27 @@ def run_grab(raw_input: str) -> Tuple[bool, str]:
     total = len(result.assets)
     print(f"[media-grab] 平台={result.platform} | 标题={result.title} | 资源数={total}")
 
-    saved_paths: List[Path] = []
+    saved_pairs: List[Tuple[int, Path]] = []
     errors: List[str] = []
+
+    image_indices = [i for i, a in enumerate(result.assets) if a.kind == "image"]
+    img_stems = allocate_image_stems(len(image_indices), output_dir=config.output_dir)
+    img_stem_by_idx = dict(zip(image_indices, img_stems))
+    stems: List[str] = []
+    last_img_stem = ""
+    for i, a in enumerate(result.assets):
+        if i in img_stem_by_idx:
+            last_img_stem = img_stem_by_idx[i]
+            stems.append(last_img_stem)
+        elif a.kind == "live_video" and last_img_stem:
+            stems.append(f"{last_img_stem}_live")
+        else:
+            stems.append(_build_stem(result.platform, result.title, result.item_id, i + 1, total, a.kind))
 
     def _download_idx(idx: int) -> Path:
         asset = result.assets[idx]
         expected = "video" if asset.kind in ("video", "live_video") else "image"
-        stem = _build_stem(result.platform, result.title, result.item_id, idx + 1, total, asset.kind)
+        stem = stems[idx]
         return client.download_candidates(
             asset.urls,
             dest_dir=config.output_dir,
@@ -87,12 +102,14 @@ def run_grab(raw_input: str) -> Tuple[bool, str]:
             idx = futures[fut]
             try:
                 path = fut.result()
-                saved_paths.append(path)
+                saved_pairs.append((idx, path))
                 print(f"  ✓ [{idx + 1}/{total}] {path.name}")
             except Exception as e:
                 errors.append(f"第{idx + 1}项: {e}")
                 print(f"  ✗ [{idx + 1}/{total}] {e}", file=sys.stderr)
 
+    saved_pairs.sort(key=lambda item: item[0])
+    saved_paths = [p for _, p in saved_pairs]
     if saved_paths:
         android.scan_media(saved_paths)
 

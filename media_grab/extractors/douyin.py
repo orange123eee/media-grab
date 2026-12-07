@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
-from urllib.parse import unquote
+from urllib.parse import unquote, urljoin
 
 from ..config import DEFAULT_CONFIG_DIR, Config
 from ..http_client import HttpClient, warm_urls
@@ -44,8 +44,9 @@ DOUYIN_DL_HEADERS = {"Referer": "https://www.douyin.com/"}
 
 def _extract_aweme_id(url: str) -> str:
     for pattern in (
-        r"/(?:video|note|slides)/(\d+)",
-        r"[?&](?:modal_id|aweme_id)=(\d+)",
+        r"/(?:share/)?(?:video|note|slides|image)/(\d+)",
+        r"/(?:detail|aweme)/(\d+)",
+        r"[?&](?:modal_id|aweme_id|item_ids?)=(\d+)",
     ):
         m = re.search(pattern, url)
         if m:
@@ -68,6 +69,42 @@ def _parse_douyin_json(html: str) -> Optional[Dict[str, Any]]:
         if decoded.startswith("{"):
             return json.loads(decoded)
     return None
+
+
+def _extract_filter_reason(data: Any) -> str:
+    """Inspect Douyin SSR payload for explicit filter_list reasons (private/deleted/auditing)."""
+    if not isinstance(data, dict):
+        return ""
+    candidates: List[Any] = []
+    loader = data.get("loaderData")
+    if isinstance(loader, dict):
+        for val in loader.values():
+            if not isinstance(val, dict):
+                continue
+            res = val.get("videoInfoRes")
+            if isinstance(res, dict) and isinstance(res.get("filter_list"), list):
+                candidates.extend(res["filter_list"])
+    if isinstance(data.get("filter_list"), list):
+        candidates.extend(data["filter_list"])
+    for entry in candidates:
+        if not isinstance(entry, dict):
+            continue
+        reason = str(entry.get("filter_reason") or "").strip().lower()
+        detail = str(entry.get("detail_msg") or "").strip()
+        if not reason and not detail:
+            continue
+        if "self_see" in reason or "private" in reason or "secret" in reason:
+            return "该抖音作品已设为私密或仅自己可见，无法提取。"
+        if "delete" in reason:
+            return "该抖音作品已被作者删除或下架。"
+        if "review" in reason or "audit" in reason:
+            return "该抖音作品正在审核中，暂时无法访问。"
+        if "not_found" in reason or "not_exist" in reason:
+            return "未找到该抖音作品，链接可能已失效。"
+        if detail:
+            return f"该抖音作品无法访问（{detail}）。"
+        return f"该抖音作品受限无法提取（{reason}）。"
+    return ""
 
 
 def _find_aweme_item(data: Any) -> Optional[Dict[str, Any]]:
@@ -338,6 +375,7 @@ _DOUYIN_FEED_URLS = (
     "https://api5-normal-c-hl.amemv.com/aweme/v1/feed/?aweme_id={aweme_id}&aid=1128",
     "https://aweme.snssdk.com/aweme/v1/feed/?aweme_id={aweme_id}&aid=1128",
 )
+_DOUYIN_ITEMINFO_URL = "https://www.iesdouyin.com/web/api/v2/aweme/iteminfo/?item_ids={aweme_id}"
 _TTWID_REGISTER_URL = "https://ttwid.bytedance.com/ttwid/union/register/"
 _TTWID_TTL_SECONDS = 6 * 3600
 _TTWID_LOCK = threading.Lock()
@@ -398,7 +436,7 @@ def _has_cookie_key(cookie_str: str, name: str) -> bool:
 def _register_ttwid(config: Config) -> str:
     """Register an anonymous ttwid cookie for iesdouyin SSR share pages."""
     import urllib.request
-    from ..http_client import MOBILE_UA
+    from ..http_client import MOBILE_UA, _DEFAULT_SSL_CTX
 
     payload = json.dumps(
         {
@@ -412,16 +450,22 @@ def _register_ttwid(config: Config) -> str:
         }
     ).encode("utf-8")
     timeout = max(5, min(int(getattr(config, "timeout", 25) or 25), 10))
-    req = urllib.request.Request(
-        _TTWID_REGISTER_URL,
-        data=payload,
-        headers={"Content-Type": "application/json", "User-Agent": MOBILE_UA},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            set_cookies = resp.headers.get_all("Set-Cookie") or []
-    except Exception:
-        return ""
+    set_cookies: List[str] = []
+    for attempt in range(2):
+        req = urllib.request.Request(
+            _TTWID_REGISTER_URL,
+            data=payload,
+            headers={"Content-Type": "application/json", "User-Agent": MOBILE_UA},
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=_DEFAULT_SSL_CTX) as resp:
+                set_cookies = resp.headers.get_all("Set-Cookie") or []
+            break
+        except Exception:
+            if attempt == 0:
+                time.sleep(0.18)
+                continue
+            return ""
 
     for sc in set_cookies:
         pair = sc.split(";", 1)[0].strip()
@@ -478,7 +522,7 @@ def prewarm(config: Optional[Config] = None) -> None:
 
 
 def _fetch_aweme_from_feed(aweme_id: str, client: HttpClient) -> Optional[Dict[str, Any]]:
-    """Fetch exact matching aweme item from Douyin's mobile feed API."""
+    """Fetch exact matching aweme item from Douyin's mobile feed API (with iteminfo backup)."""
     target_id = str(aweme_id)
     for template in _DOUYIN_FEED_URLS:
         feed_url = template.format(aweme_id=target_id)
@@ -494,6 +538,20 @@ def _fetch_aweme_from_feed(aweme_id: str, client: HttpClient) -> Optional[Dict[s
         for item in aweme_list:
             if isinstance(item, dict) and str(item.get("aweme_id") or "") == target_id:
                 return {"aweme_detail": item}
+
+    if isinstance(client, HttpClient):
+        info_url = _DOUYIN_ITEMINFO_URL.format(aweme_id=target_id)
+        try:
+            info_resp = client.get(info_url, mobile=True, follow_redirects=True)
+            payload = json.loads(info_resp.text())
+        except Exception as exc:
+            logger.debug("douyin iteminfo request failed url=%s: %s", info_url, exc)
+            return None
+        item_list = payload.get("item_list") if isinstance(payload, dict) else None
+        if isinstance(item_list, list):
+            for item in item_list:
+                if isinstance(item, dict) and str(item.get("aweme_id") or "") == target_id:
+                    return {"aweme_detail": item}
     return None
 
 
@@ -501,7 +559,16 @@ def _share_url_for(target_url: str, aweme_id: str) -> str:
     low = (target_url or "").lower()
     if "iesdouyin.com" in low or "m.douyin.com/share/" in low:
         return target_url.split("?", 1)[0]
+    if "/note/" in low or "/slides/" in low:
+        return f"https://www.iesdouyin.com/share/note/{aweme_id}/"
     return f"https://www.iesdouyin.com/share/video/{aweme_id}/"
+
+
+def _alternate_share_url_for(current_url: str, aweme_id: str) -> str:
+    low = (current_url or "").lower()
+    if "/share/note/" in low or "/note/" in low or "/slides/" in low:
+        return f"https://www.iesdouyin.com/share/video/{aweme_id}/"
+    return f"https://www.iesdouyin.com/share/note/{aweme_id}/"
 
 
 @dataclass
@@ -521,6 +588,8 @@ class _DouyinContext:
     cached_ttwid: str = ""
     refresh_base_share: str = ""
     refresh_cookie: str = ""
+    refresh_anon_only: bool = False
+    last_error: str = ""
 
 
 def _describe_parse_miss(data: Optional[Dict[str, Any]]) -> str:
@@ -568,7 +637,8 @@ def _step_cold_start_parallel(ctx: _DouyinContext) -> str:
         nr_resp = fut_nr.result()
         ttwid = fut_tok.result()
 
-    loc = nr_resp.headers.get("location") or nr_resp.url or ctx.url
+    raw_loc = nr_resp.headers.get("location") or nr_resp.url or ctx.url
+    loc = urljoin(ctx.url, raw_loc) if raw_loc else ctx.url
     ctx.resolved_url = loc
     ctx.aweme_id = _extract_aweme_id(loc) or ctx.direct_id
     if nr_resp.status < 300 and nr_resp.body:
@@ -606,12 +676,23 @@ def _select_primary_strategy(ctx: _DouyinContext) -> Tuple[str, Callable[[_Douyi
     return "plain_page", _step_plain_page
 
 
+def _can_shortlink_retry_fallback(ctx: _DouyinContext) -> bool:
+    return ctx.is_real_http and not ctx.aweme_id
+
+
+def _step_shortlink_retry_fallback(ctx: _DouyinContext) -> str:
+    resp = ctx.client.get(ctx.url, mobile=True, follow_redirects=True)
+    return _apply_primary_response(ctx, resp)
+
+
 def _can_iesdouyin_fallback(ctx: _DouyinContext) -> bool:
     return bool(ctx.aweme_id) and "iesdouyin.com" not in (ctx.resolved_url or "").lower()
 
 
 def _step_iesdouyin_fallback(ctx: _DouyinContext) -> str:
-    share_url = f"https://www.iesdouyin.com/share/video/{ctx.aweme_id}/"
+    share_url = _share_url_for(ctx.resolved_url or ctx.url, ctx.aweme_id)
+    if "iesdouyin.com" not in share_url.lower():
+        share_url = f"https://www.iesdouyin.com/share/video/{ctx.aweme_id}/"
     try:
         resp2 = ctx.client.get(share_url, mobile=True, follow_redirects=True)
     except Exception as exc:
@@ -627,25 +708,54 @@ def _step_iesdouyin_fallback(ctx: _DouyinContext) -> str:
 def _can_refresh_ttwid_fallback(ctx: _DouyinContext) -> bool:
     if not ctx.aweme_id:
         return False
-    ctx.refresh_base_share = _share_url_for(ctx.resolved_url, ctx.aweme_id)
+    ctx.refresh_base_share = _share_url_for(ctx.resolved_url or ctx.url, ctx.aweme_id)
     ctx.refresh_cookie = ctx.cookie_fn(ctx.refresh_base_share) if callable(ctx.cookie_fn) else ""
-    return not _has_cookie_key(ctx.refresh_cookie, "ttwid")
+    if not _has_cookie_key(ctx.refresh_cookie, "ttwid"):
+        ctx.refresh_anon_only = False
+        return True
+    # Even if user configured a douyin_cookie containing a stale/expired ttwid, retry anonymously with a fresh ttwid.
+    if ctx.is_real_http:
+        ctx.refresh_anon_only = True
+        return True
+    return False
 
 
 def _step_refresh_ttwid_fallback(ctx: _DouyinContext) -> str:
     ttwid = _get_anonymous_ttwid(
         ctx.config,
-        force_refresh=ctx.used_cached_ttwid,
+        force_refresh=ctx.used_cached_ttwid or ctx.refresh_anon_only,
         use_disk_cache=ctx.is_real_http,
     )
     if not ttwid:
         return "failed to obtain anonymous ttwid"
     try:
-        hdrs = {"Cookie": _merge_cookie_header(ctx.refresh_cookie, "ttwid", ttwid)}
+        cookie_val = f"ttwid={ttwid}" if ctx.refresh_anon_only else _merge_cookie_header(ctx.refresh_cookie, "ttwid", ttwid)
+        hdrs = {"Cookie": cookie_val}
         resp3 = ctx.client.get(ctx.refresh_base_share, headers=hdrs, mobile=True, follow_redirects=True)
     except Exception as exc:
         return f"{type(exc).__name__}: {exc}"
     ctx.html = resp3.text()
+    ctx.resolved_url = resp3.url
+    cand = _parse_douyin_json(ctx.html)
+    if _has_aweme_item(cand) or not ctx.data:
+        ctx.data = cand
+    return "" if _has_aweme_item(ctx.data) else _describe_parse_miss(cand)
+
+
+def _can_note_share_fallback(ctx: _DouyinContext) -> bool:
+    return ctx.is_real_http and bool(ctx.aweme_id)
+
+
+def _step_note_share_fallback(ctx: _DouyinContext) -> str:
+    alt_url = _alternate_share_url_for(ctx.resolved_url or ctx.url, ctx.aweme_id)
+    ttwid = peek_cached_ttwid(use_disk_cache=True) or _get_anonymous_ttwid(ctx.config, use_disk_cache=True)
+    hdrs = {"Cookie": f"ttwid={ttwid}"} if ttwid else None
+    try:
+        resp_alt = ctx.client.get(alt_url, headers=hdrs, mobile=True, follow_redirects=True)
+    except Exception as exc:
+        return f"{type(exc).__name__}: {exc}"
+    ctx.html = resp_alt.text()
+    ctx.resolved_url = resp_alt.url
     cand = _parse_douyin_json(ctx.html)
     if _has_aweme_item(cand) or not ctx.data:
         ctx.data = cand
@@ -668,8 +778,10 @@ _FALLBACK_STRATEGIES: Tuple[
     Tuple[str, Callable[[_DouyinContext], bool], Callable[[_DouyinContext], str]],
     ...,
 ] = (
+    ("shortlink_retry_fallback", _can_shortlink_retry_fallback, _step_shortlink_retry_fallback),
     ("iesdouyin_share_fallback", _can_iesdouyin_fallback, _step_iesdouyin_fallback),
     ("refresh_ttwid_fallback", _can_refresh_ttwid_fallback, _step_refresh_ttwid_fallback),
+    ("note_share_fallback", _can_note_share_fallback, _step_note_share_fallback),
     ("feed_api_fallback", _can_feed_fallback, _step_feed_fallback),
 )
 
@@ -702,7 +814,11 @@ def extract_douyin(url: str, client: HttpClient, config: Config) -> ExtractResul
             continue
         attempted_hop += 1
         logger.debug("douyin hop #%d trying %s url=%s", attempted_hop, name, ctx.resolved_url or ctx.url)
-        fail_reason = run_step(ctx)
+        try:
+            fail_reason = run_step(ctx)
+        except Exception as exc:
+            fail_reason = f"{type(exc).__name__}: {exc}"
+            ctx.last_error = str(exc)
         if _has_aweme_item(ctx.data):
             logger.info(
                 "douyin extract succeeded at hop #%d (%s) aweme_id=%s",
@@ -713,8 +829,13 @@ def extract_douyin(url: str, client: HttpClient, config: Config) -> ExtractResul
             return parse_douyin_payload(ctx.data, ctx.aweme_id, config)
         logger.debug("douyin hop #%d failed (%s): %s", attempted_hop, name, fail_reason or "no aweme item")
 
+    filter_msg = _extract_filter_reason(ctx.data)
+    if filter_msg:
+        raise ExtractionError(filter_msg)
     if any(k in ctx.html for k in ("验证码", "安全验证", "captcha", "waf")):
-        raise ExtractionError("抖音触发了安全验证（滑块/风控），请在 config.json 配置 douyin_cookie 后重试。")
+        raise ExtractionError("抖音触发了安全验证（滑块/风控），请在设置里配置抖音 Cookie 后重试。")
     if ctx.data:
         raise ExtractionError("未在页面数据中找到作品详情，可能是接口结构已调整或作品已失效。")
+    if ctx.last_error:
+        raise ExtractionError(f"未能获取抖音作品（网络波动或风控，可重试）：{ctx.last_error}")
     raise ExtractionError("未能从抖音分享页提取作品数据，请检查链接是否有效或已设为私密。")

@@ -688,54 +688,68 @@ class HttpClient:
         use_proxy: bool = True,
         max_bytes: Optional[int] = None,
         skip_media_body: bool = False,
+        retries: int = 1,
     ) -> HttpResponse:
-        req = urllib.request.Request(url, headers=self._build_headers(url, headers, mobile), method="GET")
-        handlers: List[Any] = [
-            _PooledHTTPHandler(self._pool),
-            _PooledHTTPSHandler(self._pool, context=self._ssl_ctx),
-        ]
-        if not use_proxy:
-            handlers.insert(0, urllib.request.ProxyHandler({}))
-        if not follow_redirects:
-            handlers.append(_NoRedirect())
-        opener = urllib.request.build_opener(*handlers)
+        req_headers = self._build_headers(url, headers, mobile)
         req_timeout = self.config.timeout if timeout is None else max(1, int(timeout))
+        max_attempts = max(1, 1 + int(retries))
 
-        try:
-            with opener.open(req, timeout=req_timeout) as resp:
-                hdrs = {k.lower(): v for k, v in resp.headers.items()}
-                ct = (hdrs.get("content-type") or "").split(";")[0].strip().lower()
-                if skip_media_body and (
-                    ct.startswith("video/")
-                    or (ct.startswith("image/") and "svg" not in ct)
-                    or ct in ("application/octet-stream", "binary/octet-stream")
-                ):
-                    head = resp.read(64)
-                    if ct.startswith("video/") or (ct.startswith("image/") and "svg" not in ct):
-                        return HttpResponse(status=resp.status, url=resp.geturl(), headers=hdrs, body=head)
-                    if guess_ext_from_bytes(head, ct, default=""):
-                        return HttpResponse(status=resp.status, url=resp.geturl(), headers=hdrs, body=head)
-                    rest = resp.read(max(0, max_bytes - len(head))) if max_bytes is not None else resp.read()
-                    raw_body = head + rest
-                elif max_bytes is not None:
-                    raw_body = resp.read(max_bytes)
-                else:
-                    raw_body = resp.read()
-                body = _decompress(raw_body, hdrs.get("content-encoding", ""))
-                return HttpResponse(status=resp.status, url=resp.geturl(), headers=hdrs, body=body)
-        except urllib.error.HTTPError as e:
-            hdrs = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
-            code = e.code
-            final_url = e.geturl()
+        for attempt in range(max_attempts):
+            req = urllib.request.Request(url, headers=req_headers, method="GET")
+            handlers: List[Any] = [
+                _PooledHTTPHandler(self._pool),
+                _PooledHTTPSHandler(self._pool, context=self._ssl_ctx),
+            ]
+            if not use_proxy:
+                handlers.insert(0, urllib.request.ProxyHandler({}))
+            if not follow_redirects:
+                handlers.append(_NoRedirect())
+            opener = urllib.request.build_opener(*handlers)
+
             try:
-                e.close()
-            except Exception:
-                pass
-            if not follow_redirects and code in (301, 302, 303, 307, 308):
-                return HttpResponse(status=code, url=final_url, headers=hdrs, body=b"")
-            raise HttpError(f"HTTP {code}: {url}") from e
-        except urllib.error.URLError as e:
-            raise HttpError(f"网络请求失败: {e.reason}") from e
+                with opener.open(req, timeout=req_timeout) as resp:
+                    hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                    ct = (hdrs.get("content-type") or "").split(";")[0].strip().lower()
+                    if skip_media_body and (
+                        ct.startswith("video/")
+                        or (ct.startswith("image/") and "svg" not in ct)
+                        or ct in ("application/octet-stream", "binary/octet-stream")
+                    ):
+                        head = resp.read(64)
+                        if ct.startswith("video/") or (ct.startswith("image/") and "svg" not in ct):
+                            return HttpResponse(status=resp.status, url=resp.geturl(), headers=hdrs, body=head)
+                        if guess_ext_from_bytes(head, ct, default=""):
+                            return HttpResponse(status=resp.status, url=resp.geturl(), headers=hdrs, body=head)
+                        rest = resp.read(max(0, max_bytes - len(head))) if max_bytes is not None else resp.read()
+                        raw_body = head + rest
+                    elif max_bytes is not None:
+                        raw_body = resp.read(max_bytes)
+                    else:
+                        raw_body = resp.read()
+                    body = _decompress(raw_body, hdrs.get("content-encoding", ""))
+                    return HttpResponse(status=resp.status, url=resp.geturl(), headers=hdrs, body=body)
+            except urllib.error.HTTPError as e:
+                hdrs = {k.lower(): v for k, v in (e.headers.items() if e.headers else [])}
+                code = e.code
+                final_url = e.geturl()
+                try:
+                    e.close()
+                except Exception:
+                    pass
+                if not follow_redirects and code in (301, 302, 303, 307, 308):
+                    return HttpResponse(status=code, url=final_url, headers=hdrs, body=b"")
+                if code in (429, 502, 503, 504) and attempt + 1 < max_attempts:
+                    time.sleep(0.22)
+                    continue
+                raise HttpError(f"HTTP {code}: {url}") from e
+            except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.18)
+                    continue
+                reason = getattr(e, "reason", e)
+                raise HttpError(f"网络请求失败: {reason}") from e
+
+        raise HttpError(f"网络请求失败: {url}")
 
     def _open_candidates_iter(
         self,

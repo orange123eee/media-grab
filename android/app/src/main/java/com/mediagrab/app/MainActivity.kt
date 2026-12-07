@@ -89,6 +89,11 @@ class MainActivity : AppCompatActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onResume() {
+        super.onResume()
+        ioExecutor.execute { ServerHolder.syncSystemProxy() }
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus && pageReady) {
@@ -360,7 +365,8 @@ class MainActivity : AppCompatActivity() {
                 mainHandler.post {
                     if (res.ok) {
                         performNativeHaptic("success")
-                        showNativeToast("已保存到 ${res.folder}")
+                        val label = if (res.displayName.isNotBlank()) "已保存 ${res.displayName} 到 ${res.folder}" else "已保存到 ${res.folder}"
+                        showNativeToast(label)
                     } else {
                         performNativeHaptic("error")
                         showNativeToast("保存失败: ${res.error}")
