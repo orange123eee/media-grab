@@ -53,6 +53,8 @@ object ServerHolder {
             val configDir = File(appCtx.filesDir, "config").apply { mkdirs() }
             val stagingDir = File(appCtx.cacheDir, "staging").apply { mkdirs() }
             val saver = GallerySaver(appCtx)
+            val muxer = NativeMuxer()
+            val sniffer = WebSniffer(appCtx)
 
             val httpProxy = readSystemProxyUrl("http")
             val httpsProxy = readSystemProxyUrl("https").ifBlank { httpProxy }
@@ -64,7 +66,12 @@ object ServerHolder {
                 "start_server",
                 configDir.absolutePath,
                 stagingDir.absolutePath,
-                saver
+                saver,
+                muxer,
+                sniffer,
+                BuildConfig.VERSION_CODE,
+                BuildConfig.VERSION_NAME,
+                BuildConfig.NATIVE_SHELL_VERSION
             ).toInt()
             boundPort = port
             return port

@@ -533,10 +533,16 @@ class TestGenericExtractor(unittest.TestCase):
                 )
             }
         )
-        with self.assertRaises(ExtractionError) as ctx:
-            extract_generic("https://hls.example.org/watch/1", hls_client, Config())
+        with patch("media_grab.android.can_mux_av", return_value=False):
+            with self.assertRaises(ExtractionError) as ctx:
+                extract_generic("https://hls.example.org/watch/1", hls_client, Config())
         self.assertIn("X浏览器", str(ctx.exception))
         self.assertIn(".m3u8", str(ctx.exception))
+
+        with patch("media_grab.android.can_mux_av", return_value=True):
+            hls_res = extract_generic("https://hls.example.org/watch/1", hls_client, Config())
+        self.assertEqual(hls_res.assets[0].stream_type, "hls")
+        self.assertEqual(hls_res.assets[0].urls[0], "https://cdn.example.org/live/index.m3u8?t=1")
 
     def test_loopback_ssrf_blocked_direct_and_redirect(self):
         client = _FakeClient(

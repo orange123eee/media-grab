@@ -55,6 +55,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fullscreenContainer: FrameLayout
 
     private lateinit var gallerySaver: GallerySaver
+    private lateinit var appUpdater: AppUpdater
     private val mainHandler = Handler(Looper.getMainLooper())
     private val ioExecutor = Executors.newCachedThreadPool()
 
@@ -73,6 +74,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setupEdgeToEdge()
         gallerySaver = GallerySaver(this)
+        appUpdater = AppUpdater(this)
 
         buildLayout()
         setupWebView()
@@ -583,6 +585,59 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+        @JavascriptInterface
+        fun getAppVersionCode(): Int = BuildConfig.VERSION_CODE
+
+        @JavascriptInterface
+        fun getNativeShellVersion(): Int = BuildConfig.NATIVE_SHELL_VERSION
+
+        @JavascriptInterface
+        fun restartApp() {
+            mainHandler.post {
+                try {
+                    val launch = packageManager.getLaunchIntentForPackage(packageName)
+                    if (launch?.component != null) {
+                        val restart = Intent.makeRestartActivityTask(launch.component)
+                        startActivity(restart)
+                    }
+                } catch (_: Exception) {
+                }
+                Runtime.getRuntime().exit(0)
+            }
+        }
+
+        @JavascriptInterface
+        fun startApkUpdate(apkUrl: String, expectedSha256: String) {
+            ioExecutor.execute {
+                appUpdater.downloadAndInstallApk(
+                    apkUrl = apkUrl,
+                    expectedSha256 = expectedSha256,
+                    onProgress = { pct, done, total ->
+                        mainHandler.post {
+                            if (!isFinishing && !isDestroyed) {
+                                webView.evaluateJavascript(
+                                    "window.__onNativeApkUpdateProgress && window.__onNativeApkUpdateProgress($pct,$done,$total);",
+                                    null
+                                )
+                            }
+                        }
+                    },
+                    onFinished = { ok, msg ->
+                        mainHandler.post {
+                            if (!isFinishing && !isDestroyed) {
+                                performNativeHaptic(if (ok) "success" else "error")
+                                val qMsg = JSONObject.quote(msg)
+                                webView.evaluateJavascript(
+                                    "window.__onNativeApkUpdateDone && window.__onNativeApkUpdateDone($ok,$qMsg);",
+                                    null
+                                )
+                            }
+                        }
+                    }
+                )
+            }
+        }
 
         @JavascriptInterface
         fun haptic(kind: String) {

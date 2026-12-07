@@ -65,11 +65,21 @@ jobs:
           PY_BIN="$(which python3)"
           VCODE=$((100 + GITHUB_RUN_NUMBER))
           VNAME="1.0.${GITHUB_RUN_NUMBER}"
+          NATIVE_SHELL_VER=2
+          python3 - "$VNAME" "$VCODE" "$NATIVE_SHELL_VER" "${GITHUB_SHA::7}" <<'PYEOF'
+          import json, pathlib, sys
+          vname, vcode, nshell, commit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+          info = {"core_version": vname, "core_code": vcode, "native_shell_version": nshell, "commit": commit}
+          pathlib.Path("android/app/src/main/python/media_grab/_build_info.json").write_text(
+              json.dumps(info, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+          )
+          PYEOF
           set +e
           gradle -p android assembleRelease \
             -PbuildPython="$PY_BIN" \
             -PversionCode="$VCODE" \
             -PversionName="$VNAME" \
+            -PnativeShellVersion="$NATIVE_SHELL_VER" \
             --no-daemon --stacktrace 2>&1 | tee gradle_build.log
           RC=${PIPESTATUS[0]}
           set -e
@@ -86,8 +96,41 @@ jobs:
           fi
           mkdir -p dist
           cp android/app/build/outputs/apk/release/app-release.apk dist/MediaGrab-arm64-v8a.apk
-          ls -lh dist/MediaGrab-arm64-v8a.apk
-          sha256sum dist/MediaGrab-arm64-v8a.apk
+          python3 - "$VNAME" "$VCODE" "$NATIVE_SHELL_VER" "${GITHUB_SHA::7}" <<'PYEOF'
+          import hashlib, json, os, pathlib, sys, zipfile
+          vname, vcode, nshell, commit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+          pkg_dir = pathlib.Path("android/app/src/main/python/media_grab")
+          bundle_path = pathlib.Path("dist/core-bundle.zip")
+          with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+              for fp in sorted(pkg_dir.rglob("*")):
+                  if fp.is_file() and "__pycache__" not in fp.parts and fp.suffix != ".pyc":
+                      arc = fp.relative_to(pkg_dir.parent).as_posix()
+                      zf.write(fp, arc)
+          apk_path = pathlib.Path("dist/MediaGrab-arm64-v8a.apk")
+          core_bytes = bundle_path.read_bytes()
+          apk_bytes = apk_path.read_bytes()
+          base = "https://github.com/orange123eee/media-grab/releases/download/latest"
+          manifest = {
+              "schema": 1,
+              "core_version": vname,
+              "core_code": vcode,
+              "core_size": len(core_bytes),
+              "core_sha256": hashlib.sha256(core_bytes).hexdigest(),
+              "core_url": f"{base}/core-bundle.zip",
+              "apk_version": vname,
+              "apk_code": vcode,
+              "apk_size": len(apk_bytes),
+              "apk_sha256": hashlib.sha256(apk_bytes).hexdigest(),
+              "apk_url": f"{base}/MediaGrab-arm64-v8a.apk",
+              "native_shell_version": nshell,
+              "commit": commit,
+              "notes": f"v{vname}（支持核心免重装热更新、隐藏 WebView 嗅探、HLS/.m3u8 与 B站 DASH 4K 合流、批量队列与历史增强）",
+          }
+          pathlib.Path("dist/update.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+          print("CORE_BUNDLE:", len(core_bytes), "bytes | APK:", len(apk_bytes), "bytes")
+          PYEOF
+          ls -lh dist/MediaGrab-arm64-v8a.apk dist/core-bundle.zip dist/update.json
+          sha256sum dist/MediaGrab-arm64-v8a.apk dist/core-bundle.zip
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
@@ -119,7 +162,7 @@ jobs:
           git push -f origin "refs/tags/$TAG"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
-            gh release upload "$TAG" dist/MediaGrab-arm64-v8a.apk --clobber
+            gh release upload "$TAG" dist/MediaGrab-arm64-v8a.apk dist/core-bundle.zip dist/update.json --clobber
           else
-            gh release create "$TAG" dist/MediaGrab-arm64-v8a.apk --title "$TITLE" --notes "$NOTES" --latest
+            gh release create "$TAG" dist/MediaGrab-arm64-v8a.apk dist/core-bundle.zip dist/update.json --title "$TITLE" --notes "$NOTES" --latest
           fi

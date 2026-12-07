@@ -24,8 +24,10 @@ from urllib.parse import parse_qs, quote, urlparse
 from . import android
 from .config import DEFAULT_CONFIG_DIR, Config, load_config
 from .extractors import ExtractResult, ExtractionError, MediaAsset, extract
-from .http_client import HttpClient, HttpError, close_idle_connections
+from .hls import download_dash_to_mp4, download_hls_to_mp4, is_hls_url
+from .http_client import DESKTOP_UA, HttpClient, HttpError, _DEFAULT_SSL_CTX, close_idle_connections
 from .naming import allocate_image_stems, get_next_image_seq, set_next_image_seq
+from .updater import apply_core_update, check_for_updates, get_local_build_info
 from .utils import dedupe_keep_order, extract_url, sanitize_filename
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -440,6 +442,29 @@ def _save_job_to_output(
     def _dl(sa: StoredAsset) -> Path:
         expected = "video" if sa.asset.kind in ("video", "live_video") else "image"
         cb = (lambda done, tot, aid=sa.asset_id: on_asset_progress(aid, done, tot)) if on_asset_progress else None
+        cand_urls = store.candidate_urls_for(sa)
+        if sa.asset.stream_type == "hls" or (sa.asset.kind == "video" and cand_urls and is_hls_url(cand_urls[0])):
+            return download_hls_to_mp4(
+                cand_urls[0],
+                client,
+                dest_dir=config.output_dir,
+                stem=stem_map[sa.asset_id],
+                headers=sa.asset.headers,
+                mobile=sa.asset.mobile,
+                max_workers=config.max_workers,
+                on_progress=cb,
+            )
+        if sa.asset.stream_type == "dash" and sa.asset.audio_urls:
+            return download_dash_to_mp4(
+                cand_urls,
+                sa.asset.audio_urls,
+                client,
+                dest_dir=config.output_dir,
+                stem=stem_map[sa.asset_id],
+                headers=sa.asset.headers,
+                mobile=sa.asset.mobile,
+                on_progress=cb,
+            )
         kwargs: Dict[str, Any] = {
             "dest_dir": config.output_dir,
             "stem": stem_map[sa.asset_id],
@@ -451,10 +476,10 @@ def _save_job_to_output(
         if cb is not None:
             kwargs["on_progress"] = cb
         try:
-            return client.download_candidates(store.candidate_urls_for(sa), **kwargs)
+            return client.download_candidates(cand_urls, **kwargs)
         except TypeError:
             kwargs.pop("on_progress", None)
-            return client.download_candidates(store.candidate_urls_for(sa), **kwargs)
+            return client.download_candidates(cand_urls, **kwargs)
 
     workers = min(config.max_workers, max(1, len(assets)))
     with ThreadPoolExecutor(max_workers=workers) as pool:
@@ -482,6 +507,101 @@ def _save_job_to_output(
         if export_errs:
             errors.extend(export_errs)
     return saved, errors
+
+
+def _run_network_diagnostics(state: "WebAppState") -> Dict[str, Any]:
+    """Probe reachability and latency of supported platforms + update source."""
+    import urllib.error
+    import urllib.request
+
+    targets = (
+        ("douyin", "抖音", "https://www.iesdouyin.com/"),
+        ("xhs", "小红书", "https://www.xiaohongshu.com/"),
+        ("bilibili", "B站", "https://api.bilibili.com/x/web-interface/nav"),
+        ("x", "X (Twitter)", "https://api.fxtwitter.com/"),
+        ("github", "更新源", "https://github.com/orange123eee/media-grab"),
+    )
+
+    def _probe(item: Tuple[str, str, str]) -> Dict[str, Any]:
+        key, name, url = item
+        t0 = time.monotonic()
+        req = urllib.request.Request(url, headers={"User-Agent": DESKTOP_UA}, method="HEAD")
+        try:
+            with urllib.request.urlopen(req, timeout=4, context=_DEFAULT_SSL_CTX) as resp:
+                code = int(getattr(resp, "status", 200) or 200)
+            ms = int((time.monotonic() - t0) * 1000)
+            return {"key": key, "name": name, "ok": code < 500, "status": code, "ms": ms, "error": ""}
+        except urllib.error.HTTPError as he:
+            ms = int((time.monotonic() - t0) * 1000)
+            return {"key": key, "name": name, "ok": he.code < 500, "status": he.code, "ms": ms, "error": ""}
+        except Exception as exc:
+            ms = int((time.monotonic() - t0) * 1000)
+            return {"key": key, "name": name, "ok": False, "status": 0, "ms": ms, "error": str(exc)[:100]}
+
+    results: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        futs = [pool.submit(_probe, t) for t in targets]
+        for fut in futs:
+            results.append(fut.result())
+
+    cfg = load_config(state.config_dir)
+    cache_bytes = 0
+    with state.store._lock:
+        for sa in state.store._assets.values():
+            if sa.thumb_bytes:
+                cache_bytes += len(sa.thumb_bytes)
+    try:
+        if cfg.output_dir.is_dir():
+            for fp in cfg.output_dir.iterdir():
+                if fp.name.startswith(".") and fp.is_file():
+                    cache_bytes += fp.stat().st_size
+    except OSError:
+        pass
+
+    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or os.environ.get("HTTP_PROXY") or ""
+    return {
+        "ok": True,
+        "probes": results,
+        "proxy": proxy,
+        "cache_bytes": cache_bytes,
+        "can_mux_av": android.can_mux_av(),
+        "has_web_sniffer": android.has_web_sniffer(),
+        "build_info": get_local_build_info(state.config_dir),
+    }
+
+
+def _clear_runtime_cache(state: "WebAppState") -> Dict[str, Any]:
+    """Clear in-memory thumbnail cache, idle sockets, and hidden partial staging files."""
+    import shutil
+
+    freed = 0
+    with state.store._lock:
+        for sa in state.store._assets.values():
+            if sa.thumb_bytes:
+                freed += len(sa.thumb_bytes)
+                sa.thumb_bytes = None
+    cfg = load_config(state.config_dir)
+    try:
+        if cfg.output_dir.is_dir():
+            for fp in cfg.output_dir.iterdir():
+                if not fp.name.startswith("."):
+                    continue
+                try:
+                    if fp.is_file():
+                        freed += fp.stat().st_size
+                        fp.unlink()
+                    elif fp.is_dir() and (".hls_" in fp.name or ".dash_" in fp.name):
+                        for sub in fp.rglob("*"):
+                            if sub.is_file():
+                                freed += sub.stat().st_size
+                        shutil.rmtree(fp, ignore_errors=True)
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    close_idle_connections()
+    gc.collect()
+    return {"ok": True, "freed_bytes": freed}
 
 
 def _prewarm_extractors(config_dir: Optional[Path] = None) -> None:
@@ -757,9 +877,29 @@ def make_handler(state: WebAppState):
                         "can_shutdown": state.can_shutdown,
                         "output_dir": str(cfg.output_dir),
                         "next_image_seq": get_next_image_seq(config_dir=state.config_dir, output_dir=cfg.output_dir),
+                        "can_mux_av": android.can_mux_av(),
+                        "has_web_sniffer": android.has_web_sniffer(),
+                        "build_info": get_local_build_info(state.config_dir),
                     },
                     close_conn=True,
                 )
+                return
+            if path == "/api/update/check":
+                qs = parse_qs(parsed.query)
+                force = qs.get("force", [""])[0] == "1"
+                try:
+                    info = check_for_updates(config_dir=state.config_dir, force=force)
+                    self._send_json(HTTPStatus.OK, info, close_conn=True)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)}, close_conn=True)
+                return
+            if path == "/api/diagnostics":
+                try:
+                    with state.busy():
+                        diag = _run_network_diagnostics(state)
+                    self._send_json(HTTPStatus.OK, diag, close_conn=True)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)}, close_conn=True)
                 return
             if path.startswith("/api/save-status/"):
                 task_id = path[len("/api/save-status/") :]
@@ -858,6 +998,7 @@ def make_handler(state: WebAppState):
                                 "index": sa.index,
                                 "pair_index": sa.pair_index,
                                 "kind": sa.asset.kind,
+                                "stream_type": sa.asset.stream_type or "direct",
                                 "thumb_url": (
                                     f"/api/media/{sa.asset_id}?thumb=1"
                                     if sa.asset.thumb_urls
@@ -996,6 +1137,25 @@ def make_handler(state: WebAppState):
                     },
                     close_conn=True,
                 )
+                return
+
+            if path == "/api/update/apply-core":
+                self._drain_body()
+                try:
+                    with state.busy():
+                        res = apply_core_update(config_dir=state.config_dir)
+                    self._send_json(HTTPStatus.OK, res, close_conn=True)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)}, close_conn=True)
+                return
+
+            if path == "/api/cache/clear":
+                self._drain_body()
+                try:
+                    res = _clear_runtime_cache(state)
+                    self._send_json(HTTPStatus.OK, res, close_conn=True)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)}, close_conn=True)
                 return
 
             if path == "/api/shutdown":

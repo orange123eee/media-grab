@@ -10,6 +10,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, urlencode, urljoin, urlparse
 
+from .. import android
 from ..config import Config
 from ..http_client import HttpClient, HttpError, warm_urls
 from ..utils import dedupe_keep_order, extract_balanced_json, normalize_http_url
@@ -248,6 +249,79 @@ def _extract_durl_candidates(play_data: Dict[str, Any]) -> List[str]:
     return dedupe_keep_order(urls)
 
 
+def _stream_entry_urls(entry: Dict[str, Any]) -> List[str]:
+    urls: List[str] = []
+    for key in ("baseUrl", "base_url", "url"):
+        val = entry.get(key)
+        if val:
+            urls.append(_upgrade_bili_https(str(val)))
+    for key in ("backupUrl", "backup_url"):
+        baks = entry.get(key)
+        if isinstance(baks, list):
+            for b in baks:
+                if b:
+                    urls.append(_upgrade_bili_https(str(b)))
+    return dedupe_keep_order(urls)
+
+
+def _extract_dash_pair(play_data: Dict[str, Any]) -> Tuple[List[str], List[str], int, int]:
+    """Pick the best mux-compatible DASH video (AVC/HEVC) and audio (AAC) stream candidates."""
+    dash = play_data.get("dash") if isinstance(play_data, dict) else None
+    if not isinstance(dash, dict):
+        return [], [], 0, 0
+    videos = [v for v in (dash.get("video") or []) if isinstance(v, dict) and _stream_entry_urls(v)]
+    if not videos:
+        return [], [], 0, 0
+
+    def _video_rank(v: Dict[str, Any]) -> Tuple[int, int, int, int]:
+        qid = int(v.get("id") or 0)
+        codecs = str(v.get("codecs") or "").lower()
+        codecid = int(v.get("codecid") or 0)
+        # Prefer AVC (7) and HEVC (12) over AV1 (13) for universal Android MediaMuxer & gallery playback.
+        not_av1 = 0 if (codecid == 13 or codecs.startswith("av01")) else 1
+        pref_codec = 2 if (codecid == 7 or codecs.startswith("avc")) else (1 if (codecid == 12 or codecs.startswith(("hev", "hvc"))) else 0)
+        bw = int(v.get("bandwidth") or 0)
+        return (not_av1, qid, pref_codec, bw)
+
+    videos.sort(key=_video_rank, reverse=True)
+    best_v = videos[0]
+    chosen_qn = int(best_v.get("id") or play_data.get("quality") or 0)
+    video_urls = _stream_entry_urls(best_v)
+    # Add same-quality alternate codec as secondary fallback
+    for alt in videos[1:]:
+        if int(alt.get("id") or 0) == chosen_qn and not str(alt.get("codecs") or "").lower().startswith("av01"):
+            video_urls.extend(_stream_entry_urls(alt))
+    video_urls = dedupe_keep_order(video_urls)
+
+    audios = [a for a in (dash.get("audio") or []) if isinstance(a, dict) and _stream_entry_urls(a)]
+    audio_urls: List[str] = []
+    best_a_bw = 0
+    if audios:
+        def _audio_rank(a: Dict[str, Any]) -> Tuple[int, int]:
+            codecs = str(a.get("codecs") or "").lower()
+            is_aac = 1 if (not codecs or codecs.startswith("mp4a")) else 0
+            return (is_aac, int(a.get("bandwidth") or 0))
+
+        audios.sort(key=_audio_rank, reverse=True)
+        best_a_bw = int(audios[0].get("bandwidth") or 0)
+        for a in audios[:2]:
+            audio_urls.extend(_stream_entry_urls(a))
+        audio_urls = dedupe_keep_order(audio_urls)
+
+    dur_sec = float(dash.get("duration") or 0) or (float(play_data.get("timelength") or 0) / 1000.0)
+    est_bytes = int(((int(best_v.get("bandwidth") or 0) + best_a_bw) * dur_sec) / 8.0) if dur_sec > 0 else 0
+    return video_urls, audio_urls, chosen_qn, est_bytes
+
+
+def _has_usable_playurl(play_data: Dict[str, Any], allow_dash: bool = False) -> bool:
+    if _extract_durl_candidates(play_data):
+        return True
+    if allow_dash:
+        v_urls, _, _, _ = _extract_dash_pair(play_data)
+        return bool(v_urls)
+    return False
+
+
 def parse_bilibili_playurl(
     view_data: Dict[str, Any],
     play_data: Dict[str, Any],
@@ -280,22 +354,37 @@ def parse_bilibili_playurl(
         duration = int(pages[0]["duration"])
 
     urls = _extract_durl_candidates(play_data)
-    if not urls:
-        if isinstance(play_data, dict) and play_data.get("dash"):
+    audio_urls: List[str] = []
+    stream_type = ""
+    dash_qn = 0
+    dash_size = 0
+    if not urls and isinstance(play_data, dict) and play_data.get("dash"):
+        if android.can_mux_av():
+            dash_v, dash_a, dash_qn, dash_size = _extract_dash_pair(play_data)
+            if dash_v:
+                urls = dash_v
+                audio_urls = dash_a
+                stream_type = "dash"
+        if not urls:
             raise ExtractionError("该 B站 视频仅提供音视频分离 DASH 流，暂不支持无 ffmpeg 单文件合并。")
+    if not urls:
         raise ExtractionError("未能从 B站 接口获取到可播放的 MP4 视频直链（可能需要配置 B站 Cookie 或视频受限）。")
 
     if not duration and isinstance(play_data.get("timelength"), (int, float)) and play_data["timelength"] > 0:
         duration = int(play_data["timelength"] // 1000)
 
     durl = play_data.get("durl") if isinstance(play_data.get("durl"), list) else []
-    size_bytes = int(durl[0].get("size") or 0) if (durl and isinstance(durl[0], dict)) else 0
-    qn = int(play_data.get("quality") or 0)
-    qlabel = _quality_label(play_data)
+    size_bytes = int(durl[0].get("size") or 0) if (durl and isinstance(durl[0], dict)) else dash_size
+    qn = dash_qn or int(play_data.get("quality") or 0)
+    qlabel = _QN_LABELS.get(dash_qn, "") if dash_qn else _quality_label(play_data)
+    if not qlabel:
+        qlabel = _quality_label(play_data)
 
     meta: Dict[str, Any] = {}
     if qlabel:
         meta["quality"] = qlabel
+    if stream_type == "dash":
+        meta["stream_type"] = "dash"
     if duration > 0:
         meta["duration"] = duration
     if size_bytes > 0:
@@ -328,6 +417,8 @@ def parse_bilibili_playurl(
         headers={"Referer": referer, "Origin": "https://www.bilibili.com"},
         mobile=False,
         thumb_urls=[cover] if cover else [],
+        audio_urls=audio_urls,
+        stream_type=stream_type,
     )
     return ExtractResult(
         platform="bilibili",
@@ -367,22 +458,30 @@ def _fetch_playurl(bvid: str, aid: str, cid: int, client: HttpClient, config: Co
     timeout = min(max(5, int(config.timeout)), 12)
     last_err = ""
     has_cookie = _has_bili_cookie(config)
+    allow_dash = android.can_mux_av()
 
-    # 1. WBI-signed playurl (when authenticated, try PC progressive 1080P first, then html5)
+    # 1. WBI-signed playurl (when authenticated + muxer available, request 4K/1080P60 DASH first)
     mixin_key = _get_wbi_mixin_key(client, timeout)
     if mixin_key:
         wbi_variants: List[Tuple[str, Dict[str, Any]]] = []
+        dash_params = {k: v for k, v in base_params.items() if k not in ("platform", "high_quality")}
+        dash_params["qn"] = 120
+        dash_params["fnval"] = 4048
+        if has_cookie and allow_dash:
+            wbi_variants.append(("wbi_dash_hd", dash_params))
         if has_cookie:
             pc_params = {k: v for k, v in base_params.items() if k not in ("platform", "high_quality")}
             wbi_variants.append(("wbi_pc", pc_params))
         wbi_variants.append(("wbi_html5", base_params))
+        if allow_dash and not has_cookie:
+            wbi_variants.append(("wbi_dash_anon", dash_params))
         for tag, params in wbi_variants:
             wbi_url = f"https://api.bilibili.com/x/player/wbi/playurl?{_sign_wbi_params(params, mixin_key)}"
             try:
                 resp = client.get(wbi_url, headers=BILI_API_HEADERS, mobile=False, follow_redirects=True, timeout=timeout)
                 payload = json.loads(resp.text())
                 if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
-                    if _extract_durl_candidates(payload["data"]):
+                    if _has_usable_playurl(payload["data"], allow_dash=allow_dash):
                         logger.info("bilibili playurl succeeded via %s qn=%s", tag, payload["data"].get("quality"))
                         return payload["data"]
                 last_err = f"{tag} code={payload.get('code')} msg={payload.get('message')}"
@@ -396,7 +495,7 @@ def _fetch_playurl(bvid: str, aid: str, cid: int, client: HttpClient, config: Co
         resp = client.get(legacy_url, headers=BILI_API_HEADERS, mobile=False, follow_redirects=True, timeout=timeout)
         payload = json.loads(resp.text())
         if payload.get("code") == 0 and isinstance(payload.get("data"), dict):
-            if _extract_durl_candidates(payload["data"]):
+            if _has_usable_playurl(payload["data"], allow_dash=allow_dash):
                 logger.info("bilibili playurl succeeded via legacy_html5 qn=%s", payload["data"].get("quality"))
                 return payload["data"]
         last_err = f"legacy code={payload.get('code')} msg={payload.get('message')}"
@@ -417,7 +516,7 @@ def _fetch_playurl(bvid: str, aid: str, cid: int, client: HttpClient, config: Co
             raw_pi = extract_balanced_json(page_resp.text(), r"window\.__playinfo__\s*=")
             if raw_pi:
                 pi = json.loads(raw_pi)
-                if isinstance(pi.get("data"), dict) and _extract_durl_candidates(pi["data"]):
+                if isinstance(pi.get("data"), dict) and _has_usable_playurl(pi["data"], allow_dash=allow_dash):
                     logger.info("bilibili playurl succeeded via html __playinfo__")
                     return pi["data"]
         except Exception as exc:
@@ -458,7 +557,10 @@ def _extract_bangumi(ref: Dict[str, Any], client: HttpClient, config: Config) ->
 
     ep_id = str(chosen.get("id") or ref.get("ep_id") or "")
     cid = int(chosen["cid"])
-    play_url = f"https://api.bilibili.com/pgc/player/web/playurl?cid={cid}&ep_id={ep_id}&qn=80&fnval=1&fourk=1"
+    allow_dash = android.can_mux_av()
+    fnval = 4048 if (allow_dash and _has_bili_cookie(config)) else 1
+    qn_req = 120 if fnval == 4048 else 80
+    play_url = f"https://api.bilibili.com/pgc/player/web/playurl?cid={cid}&ep_id={ep_id}&qn={qn_req}&fnval={fnval}&fourk=1"
     try:
         presp = client.get(play_url, headers=BILI_API_HEADERS, mobile=False, follow_redirects=True, timeout=timeout)
         pdata = json.loads(presp.text())
@@ -466,6 +568,16 @@ def _extract_bangumi(ref: Dict[str, Any], client: HttpClient, config: Config) ->
         raise ExtractionError(f"获取 B站 番剧播放地址失败: {exc}") from exc
     play_result = pdata.get("result") if isinstance(pdata.get("result"), dict) else {}
     urls = _extract_durl_candidates(play_result)
+    audio_urls: List[str] = []
+    stream_type = ""
+    dash_qn = 0
+    dash_size = 0
+    if not urls and allow_dash and play_result.get("dash"):
+        dash_v, dash_a, dash_qn, dash_size = _extract_dash_pair(play_result)
+        if dash_v:
+            urls = dash_v
+            audio_urls = dash_a
+            stream_type = "dash"
     if not urls:
         raise ExtractionError("该 B站 番剧/影视需要大会员或登录态，请在设置中配置 B站 Cookie 后重试。")
 
@@ -475,12 +587,16 @@ def _extract_bangumi(ref: Dict[str, Any], client: HttpClient, config: Config) ->
     cover = _upgrade_bili_https(str(chosen.get("cover") or res.get("cover") or ""))
     referer = f"https://www.bilibili.com/bangumi/play/ep{ep_id}" if ep_id else "https://www.bilibili.com/"
     durl = play_result.get("durl") if isinstance(play_result.get("durl"), list) else []
-    size_bytes = int(durl[0].get("size") or 0) if (durl and isinstance(durl[0], dict)) else 0
+    size_bytes = int(durl[0].get("size") or 0) if (durl and isinstance(durl[0], dict)) else dash_size
     duration = int(play_result.get("timelength") or 0) // 1000
     bmeta: Dict[str, Any] = {}
-    qlabel = _quality_label(play_result)
+    qlabel = _QN_LABELS.get(dash_qn, "") if dash_qn else _quality_label(play_result)
+    if not qlabel:
+        qlabel = _quality_label(play_result)
     if qlabel:
         bmeta["quality"] = qlabel
+    if stream_type == "dash":
+        bmeta["stream_type"] = "dash"
     if duration > 0:
         bmeta["duration"] = duration
     if size_bytes > 0:
@@ -498,6 +614,8 @@ def _extract_bangumi(ref: Dict[str, Any], client: HttpClient, config: Config) ->
                 headers={"Referer": referer, "Origin": "https://www.bilibili.com"},
                 mobile=False,
                 thumb_urls=[cover] if cover else [],
+                audio_urls=audio_urls,
+                stream_type=stream_type,
             )
         ],
         meta=bmeta,

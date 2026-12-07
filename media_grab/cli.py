@@ -11,6 +11,7 @@ from typing import List, Tuple
 from . import android
 from .config import DEFAULT_CONFIG_DIR, load_config
 from .extractors import ExtractionError, extract
+from .hls import download_dash_to_mp4, download_hls_to_mp4, is_hls_url
 from .http_client import HttpClient, HttpError
 from .naming import allocate_image_stems
 from .utils import extract_url, sanitize_filename
@@ -85,6 +86,26 @@ def run_grab(raw_input: str) -> Tuple[bool, str]:
         asset = result.assets[idx]
         expected = "video" if asset.kind in ("video", "live_video") else "image"
         stem = stems[idx]
+        if asset.stream_type == "hls" or (asset.kind == "video" and asset.urls and is_hls_url(asset.urls[0])):
+            return download_hls_to_mp4(
+                asset.urls[0],
+                client,
+                dest_dir=config.output_dir,
+                stem=stem,
+                headers=asset.headers,
+                mobile=asset.mobile,
+                max_workers=config.max_workers,
+            )
+        if asset.stream_type == "dash" and asset.audio_urls:
+            return download_dash_to_mp4(
+                asset.urls,
+                asset.audio_urls,
+                client,
+                dest_dir=config.output_dir,
+                stem=stem,
+                headers=asset.headers,
+                mobile=asset.mobile,
+            )
         return client.download_candidates(
             asset.urls,
             dest_dir=config.output_dir,

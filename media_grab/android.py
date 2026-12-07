@@ -4,11 +4,15 @@ import shutil
 import subprocess
 import threading
 from pathlib import Path
-from typing import Callable, Iterable, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 _GALLERY_EXPORTER: Optional[Callable[[Path], None]] = None
 _GALLERY_DISPLAY_DIR: str = ""
 _IMAGE_SEQ_FLOOR_PROVIDER: Optional[Callable[[], int]] = None
+_NATIVE_MUX_AV: Optional[Callable[[str, str, str], bool]] = None
+_NATIVE_REMUX_MP4: Optional[Callable[[str, str], bool]] = None
+_NATIVE_AES128_DEC: Optional[Callable[[bytes, bytes, bytes], bytes]] = None
+_WEB_SNIFFER: Optional[Callable[[str, int], Optional[Dict[str, Any]]]] = None
 
 
 def set_gallery_exporter(exporter: Optional[Callable[[Path], None]], display_dir: str = "DCIM/MediaGrab") -> None:
@@ -22,6 +26,125 @@ def set_image_seq_floor_provider(provider: Optional[Callable[[], int]]) -> None:
     """Register a platform callback returning the highest existing numeric image seq on device."""
     global _IMAGE_SEQ_FLOOR_PROVIDER
     _IMAGE_SEQ_FLOOR_PROVIDER = provider
+
+
+def set_native_muxer(
+    mux_av: Optional[Callable[[str, str, str], bool]] = None,
+    remux_mp4: Optional[Callable[[str, str], bool]] = None,
+    aes128_decrypt: Optional[Callable[[bytes, bytes, bytes], bytes]] = None,
+) -> None:
+    """Register Android native MediaMuxer & hardware AES-128 callbacks."""
+    global _NATIVE_MUX_AV, _NATIVE_REMUX_MP4, _NATIVE_AES128_DEC
+    _NATIVE_MUX_AV = mux_av
+    _NATIVE_REMUX_MP4 = remux_mp4
+    _NATIVE_AES128_DEC = aes128_decrypt
+
+
+def set_web_sniffer(sniffer: Optional[Callable[[str, int], Optional[Dict[str, Any]]]]) -> None:
+    """Register Android native headless WebView media sniffer callback."""
+    global _WEB_SNIFFER
+    _WEB_SNIFFER = sniffer
+
+
+def has_web_sniffer() -> bool:
+    return _WEB_SNIFFER is not None
+
+
+def sniff_webpage(url: str, timeout_sec: int = 10) -> Optional[Dict[str, Any]]:
+    """Invoke native headless WebView sniffer if registered (returns dict or None)."""
+    sniffer = _WEB_SNIFFER
+    if sniffer is None:
+        return None
+    try:
+        res = sniffer(url, int(timeout_sec))
+        return res if isinstance(res, dict) else None
+    except Exception:
+        return None
+
+
+def can_mux_av() -> bool:
+    """Return True if lossless video+audio muxing is available (Android MediaMuxer or ffmpeg)."""
+    return _NATIVE_MUX_AV is not None or has_cmd("ffmpeg")
+
+
+def can_aes_decrypt() -> bool:
+    return _NATIVE_AES128_DEC is not None
+
+
+def aes128_cbc_decrypt(data: bytes, key: bytes, iv: bytes) -> bytes:
+    fn = _NATIVE_AES128_DEC
+    if fn is None:
+        raise RuntimeError("当前环境未注册 AES-128 解密器")
+    out = fn(data, key, iv)
+    return bytes(out)
+
+
+def mux_av_to_mp4(video_path: Path, audio_path: Path, output_path: Path) -> bool:
+    """Losslessly mux separate video + audio files into an MP4 (Android MediaMuxer or ffmpeg)."""
+    if _NATIVE_MUX_AV is not None:
+        try:
+            if bool(_NATIVE_MUX_AV(str(video_path), str(audio_path), str(output_path))):
+                return output_path.is_file() and output_path.stat().st_size > 1024
+        except Exception:
+            pass
+    if has_cmd("ffmpeg"):
+        try:
+            res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(video_path),
+                    "-i",
+                    str(audio_path),
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    str(output_path),
+                ],
+                capture_output=True,
+                timeout=120,
+            )
+            return res.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 1024
+        except Exception:
+            return False
+    return False
+
+
+def remux_to_mp4(input_path: Path, output_path: Path) -> bool:
+    """Losslessly remux an MPEG-TS or fMP4 stream into a standard gallery-compatible MP4."""
+    if _NATIVE_REMUX_MP4 is not None:
+        try:
+            if bool(_NATIVE_REMUX_MP4(str(input_path), str(output_path))):
+                return output_path.is_file() and output_path.stat().st_size > 1024
+        except Exception:
+            pass
+    if has_cmd("ffmpeg"):
+        try:
+            res = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-loglevel",
+                    "error",
+                    "-i",
+                    str(input_path),
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    str(output_path),
+                ],
+                capture_output=True,
+                timeout=120,
+            )
+            return res.returncode == 0 and output_path.is_file() and output_path.stat().st_size > 1024
+        except Exception:
+            return False
+    return False
 
 
 def get_max_existing_image_seq() -> int:

@@ -210,6 +210,54 @@
   .seq-meta .seq-sub { font-size: 11.5px; color: var(--muted); margin-top: 3px; line-height: 1.4; }
   .seq-inp { width: 88px; min-height: 36px; border-radius: 10px; border: 1px solid rgba(255, 255, 255, .14); background: rgba(8, 13, 24, .92); color: var(--text); font: 600 13.5px/1 inherit; padding: 0 10px; text-align: center; font-variant-numeric: tabular-nums; }
   .seq-inp:focus { outline: none; border-color: rgba(96, 165, 250, .75); }
+  .upd-banner {
+    display: none; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    border-color: rgba(56, 189, 248, .38);
+    background: linear-gradient(135deg, rgba(37, 99, 235, .16), rgba(6, 182, 212, .12));
+  }
+  .upd-banner.show { display: flex; animation: cardIn .26s var(--ease-spring) both; }
+  .upd-info { flex: 1; min-width: 180px; }
+  .upd-title { font-size: 13.5px; font-weight: 700; color: #e0f2fe; }
+  .upd-sub { font-size: 12px; color: #94a3b8; margin-top: 2px; line-height: 1.4; }
+  .upd-acts { display: flex; gap: 7px; align-items: center; }
+  .upd-acts button { min-height: 36px; padding: 0 13px; font-size: 12.5px; border-radius: 11px; }
+  .batch-hd { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .batch-hd b { font-size: 14px; color: #f8fafc; }
+  .batch-acts { display: flex; gap: 6px; align-items: center; }
+  .batch-acts button { min-height: 33px; padding: 0 11px; font-size: 12px; border-radius: 10px; }
+  .batch-list { display: flex; flex-direction: column; gap: 7px; }
+  .batch-row {
+    display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 12px;
+    background: rgba(255, 255, 255, .035); border: 1px solid rgba(255, 255, 255, .07);
+  }
+  .batch-row.ok { border-color: rgba(52, 211, 153, .28); }
+  .batch-row.err { border-color: rgba(251, 113, 133, .28); }
+  .batch-main { flex: 1; min-width: 0; }
+  .batch-ttl { font-size: 12.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .batch-st { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .batch-st.ok { color: #6ee7b7; }
+  .batch-st.err { color: #fda4af; }
+  .batch-row button { min-height: 30px; padding: 0 9px; font-size: 11.5px; border-radius: 9px; flex-shrink: 0; }
+  .hist-tools { display: flex; align-items: center; gap: 6px; }
+  .hist-tab { min-height: 26px; padding: 0 8px; border-radius: 8px; font-size: 11.5px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.07); color: var(--muted); }
+  .hist-tab.act { background: rgba(59,130,246,.22); border-color: rgba(96,165,250,.48); color: #dbeafe; }
+  .hist-saved { font-size: 10.5px; font-weight: 700; padding: 1.5px 6px; border-radius: 999px; background: rgba(52, 211, 153, .18); color: #6ee7b7; flex-shrink: 0; }
+  .hist-copy { min-height: 34px; width: 32px; padding: 0; border-radius: 9px; font-size: 12px; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.07); color: var(--muted); flex-shrink: 0; }
+  .diag-box { margin-bottom: 12px; padding: 11px 12px; border-radius: 13px; background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.08); }
+  .diag-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .diag-ver { font-size: 12.5px; color: var(--text); font-weight: 600; }
+  .diag-ver span { font-size: 11px; color: #7dd3fc; font-weight: 500; margin-left: 6px; }
+  .diag-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 9px; }
+  .diag-btns button { min-height: 33px; padding: 0 11px; font-size: 12px; border-radius: 10px; flex: 1; }
+  .diag-res { display: none; margin-top: 9px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,.07); font-size: 11.5px; color: var(--muted); }
+  .diag-res.show { display: block; }
+  .diag-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  .dpill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; font-size: 11px; background: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); color: #cbd5e1; }
+  .dpill.ok { border-color: rgba(52,211,153,.35); color: #a7f3d0; }
+  .dpill.bad { border-color: rgba(251,113,133,.35); color: #fecdd3; }
+  .hls-card { position: relative; border-radius: 17px; overflow: hidden; margin-bottom: 11px; border: 1px solid rgba(56,189,248,.28); background: linear-gradient(135deg, #0b1426, #0f1b33); }
+  .hls-card img { width: 100%; max-height: 44vh; object-fit: cover; display: block; opacity: .82; }
+  .hls-note { padding: 11px 13px; font-size: 12.5px; color: #bae6fd; line-height: 1.5; background: rgba(8,14,26,.88); }
   .skel-card { display: none; }
   .skel-card.show { display: block; animation: cardIn .26s var(--ease-spring) both; }
   .skel-head { display: flex; align-items: center; gap: 8px; margin-bottom: 13px; }
@@ -532,6 +580,17 @@
     </div>
   </div>
 
+  <div class="card upd-banner" id="updBanner">
+    <div class="upd-info">
+      <div class="upd-title" id="updTitle">发现新版本</div>
+      <div class="upd-sub" id="updSub">点击立即更新</div>
+    </div>
+    <div class="upd-acts">
+      <button type="button" class="pri" id="updActBtn">立即更新</button>
+      <button type="button" class="ghost" id="updDismissBtn" aria-label="忽略">×</button>
+    </div>
+  </div>
+
   <div class="card" id="wakeBox" style="display:none;border-color:rgba(248,81,73,.45)">
     <div style="font-weight:600;margin-bottom:4px">本地解析网关尚未连接</div>
     <div class="sub" style="margin-bottom:10px;display:block">如果手机刚重启、尚未启动 Termux 或后台被系统冻结，点下方按钮唤起 Termux 后切回本页即可自动恢复（若切换后仍常断开，请在系统设置把 Termux 设为「允许后台运行 / 省电无限制」）。</div>
@@ -580,12 +639,30 @@
     </div>
   </div>
 
+  <div class="card" id="batchCard" style="display:none">
+    <div class="batch-hd">
+      <b id="batchTitle">批量提取队列</b>
+      <div class="batch-acts">
+        <button type="button" class="pri" id="batchSaveAllBtn" style="display:none">全部存进相册</button>
+        <button type="button" class="ghost" id="batchCloseBtn">收起</button>
+      </div>
+    </div>
+    <div class="batch-list" id="batchList"></div>
+  </div>
+
   <div class="card" id="resCard" style="display:none"></div>
 
   <div class="card" id="histCard" style="display:none">
     <div class="hist-hd">
       <b>最近提取</b>
-      <button type="button" class="hist-clr" id="clrHistBtn">清空</button>
+      <div class="hist-tools">
+        <span id="histTabs" style="display:none;gap:4px">
+          <button type="button" class="hist-tab act" data-hf="all">全部</button>
+          <button type="button" class="hist-tab" data-hf="unsaved">未存</button>
+          <button type="button" class="hist-tab" data-hf="saved">已存</button>
+        </span>
+        <button type="button" class="hist-clr" id="clrHistBtn">清空</button>
+      </div>
     </div>
     <div class="hist-list" id="histList"></div>
   </div>
@@ -634,6 +711,17 @@
       </div>
       <input type="number" id="nextSeqInp" class="seq-inp" min="1" max="999999" inputmode="numeric" placeholder="01" aria-label="下一张图片编号">
     </div>
+    <div class="diag-box">
+      <div class="diag-head">
+        <div class="diag-ver">版本与网络诊断<span id="verSummary">检查中…</span></div>
+      </div>
+      <div class="diag-btns">
+        <button type="button" id="chkUpdBtn">检查更新</button>
+        <button type="button" id="diagBtn">网络自检</button>
+        <button type="button" id="clrCacheBtn">清理缓存</button>
+      </div>
+      <div class="diag-res" id="diagBox"></div>
+    </div>
     <div class="row">
       <button type="button" id="clrCkBtn" style="flex:1">清空 Cookie</button>
       <button type="button" class="pri" id="saveCfgBtn">保存设置</button>
@@ -672,6 +760,11 @@ let connEpoch = 0;
 let lastOkAt = 0;
 let reconnectTimer = null;
 let currentJob = null;
+let currentJobUrl = '';
+let pendingUpdateInfo = null;
+let histFilter = 'all';
+let batchItems = [];
+let batchSaving = false;
 let lbImages = [];
 let lbIdx = 0;
 let lbViewToken = 0;
@@ -914,6 +1007,21 @@ function setPlatChip(code) {
   else document.body.removeAttribute('data-plat');
 }
 
+function clientExtractBatchLines(text) {
+  const lines = String(text || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+  if (lines.length < 2) return [];
+  const out = [];
+  const seen = new Set();
+  for (const ln of lines) {
+    const f = clientExtractUrl(ln);
+    if (f && !seen.has(f.url)) {
+      seen.add(f.url);
+      out.push({ raw: ln, url: f.url, host: f.host });
+    }
+  }
+  return out.length >= 2 ? out : [];
+}
+
 function updateDetectBar() {
   const raw = $('inp').value.trim();
   const bar = $('detectBar');
@@ -923,6 +1031,14 @@ function updateDetectBar() {
     bar.className = 'detect';
     trimBtn.style.display = 'none';
     setPlatChip('');
+    return;
+  }
+  const multi = clientExtractBatchLines(raw);
+  if (multi.length >= 2) {
+    setPlatChip('');
+    bar.className = 'detect show';
+    txt.textContent = '✓ 已识别 ' + multi.length + ' 条链接（将按顺序批量排队提取）';
+    trimBtn.style.display = 'none';
     return;
   }
   const found = clientExtractUrl(raw);
@@ -984,13 +1100,44 @@ async function fetchJsonWithRetry(url, options, timeoutMs = 22000, retries = 1, 
 
 function saveHistory(d, inputUrl) {
   try {
-    const list = JSON.parse(localStorage.getItem(HIST_KEY) || '[]').filter(x => x.url !== inputUrl);
+    const prevList = JSON.parse(localStorage.getItem(HIST_KEY) || '[]');
+    const existing = Array.isArray(prevList) ? prevList.find(x => x && x.url === inputUrl) : null;
+    const list = (Array.isArray(prevList) ? prevList : []).filter(x => x && x.url !== inputUrl);
     const plat = platName(d.platform);
     const now = new Date();
     const hhmm = String(now.getHours()).padStart(2, '0') + ':' + String(now.getMinutes()).padStart(2, '0');
-    list.unshift({ platform: d.platform, platName: plat, title: d.title || inputUrl, url: inputUrl, time: hhmm });
-    localStorage.setItem(HIST_KEY, JSON.stringify(list.slice(0, 8)));
+    list.unshift({
+      platform: d.platform,
+      platName: plat,
+      title: d.title || inputUrl,
+      url: inputUrl,
+      time: hhmm,
+      ts: Date.now(),
+      saved: !!(existing && existing.saved),
+      savedCount: (existing && existing.savedCount) || 0,
+    });
+    localStorage.setItem(HIST_KEY, JSON.stringify(list.slice(0, 16)));
     renderHistory();
+  } catch (e) {}
+}
+
+function markHistorySaved(inputUrl, count) {
+  if (!inputUrl) return;
+  try {
+    const rawList = JSON.parse(localStorage.getItem(HIST_KEY) || '[]');
+    if (!Array.isArray(rawList)) return;
+    let changed = false;
+    rawList.forEach(it => {
+      if (it && it.url === inputUrl) {
+        it.saved = true;
+        it.savedCount = Number(count || it.savedCount || 1);
+        changed = true;
+      }
+    });
+    if (changed) {
+      localStorage.setItem(HIST_KEY, JSON.stringify(rawList));
+      renderHistory();
+    }
   } catch (e) {}
 }
 
@@ -1000,18 +1147,36 @@ function renderHistory() {
     const list = Array.isArray(rawList) ? rawList : [];
     const card = $('histCard');
     const box = $('histList');
+    const tabs = $('histTabs');
     if (!list.length) { card.style.display = 'none'; box.innerHTML = ''; return; }
-    box.innerHTML = list.map((it, i) => {
+    const hasSaved = list.some(x => x && x.saved);
+    if (tabs) {
+      tabs.style.display = (hasSaved && list.length >= 2) ? 'inline-flex' : 'none';
+      if (!hasSaved) histFilter = 'all';
+      tabs.querySelectorAll('.hist-tab').forEach(tb => {
+        tb.classList.toggle('act', tb.dataset.hf === histFilter);
+      });
+    }
+    const filtered = list
+      .map((it, origIdx) => ({ it, origIdx }))
+      .filter(({ it }) => {
+        if (histFilter === 'saved') return !!(it && it.saved);
+        if (histFilter === 'unsaved') return !(it && it.saved);
+        return true;
+      });
+    box.innerHTML = filtered.length ? filtered.map(({ it, origIdx }) => {
       const cls = platBadge(it.platform);
       return '<div class="hist-item">' +
-        '<button type="button" class="hist-row" data-idx="' + i + '">' +
+        '<button type="button" class="hist-row" data-idx="' + origIdx + '">' +
         '<span class="badge ' + cls + '">' + esc(it.platName || platName(it.platform)) + '</span>' +
         '<span class="hist-title">' + esc(it.title) + '</span>' +
+        (it.saved ? '<span class="hist-saved">已存</span>' : '') +
         '<span class="hist-time">' + esc(it.time || '') + '</span>' +
         '</button>' +
-        '<button type="button" class="hist-del" data-del="' + i + '" aria-label="删除此条">×</button>' +
+        '<button type="button" class="hist-copy" data-copy="' + origIdx + '" aria-label="复制链接">⧉</button>' +
+        '<button type="button" class="hist-del" data-del="' + origIdx + '" aria-label="删除此条">×</button>' +
         '</div>';
-    }).join('');
+    }).join('') : '<div style="font-size:12px;color:var(--muted);padding:8px 4px;text-align:center">当前筛选下暂无记录</div>';
     box.querySelectorAll('.hist-row').forEach(btn => {
       btn.addEventListener('click', () => {
         const it = list[Number(btn.dataset.idx)];
@@ -1020,6 +1185,13 @@ function renderHistory() {
         updateDetectBar();
         runExtract(it.url);
         window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+    box.querySelectorAll('.hist-copy').forEach(btn => {
+      btn.addEventListener('click', e => {
+        e.stopPropagation();
+        const it = list[Number(btn.dataset.copy)];
+        if (it && it.url) copyText(it.url, '已复制历史链接');
       });
     });
     box.querySelectorAll('.hist-del').forEach(btn => {
@@ -1038,15 +1210,225 @@ function renderHistory() {
   } catch (e) {}
 }
 renderHistory();
+if ($('histTabs')) {
+  $('histTabs').addEventListener('click', e => {
+    const tb = e.target.closest('.hist-tab');
+    if (!tb) return;
+    histFilter = tb.dataset.hf || 'all';
+    haptic(5);
+    renderHistory();
+  });
+}
 $('clrHistBtn').addEventListener('click', () => {
   try { localStorage.removeItem(HIST_KEY); } catch (e) {}
+  histFilter = 'all';
   renderHistory();
   showToast('已清空记录');
 });
 
+function renderBatchQueue() {
+  const card = $('batchCard');
+  const box = $('batchList');
+  const ttl = $('batchTitle');
+  const saveAll = $('batchSaveAllBtn');
+  if (!card || !box) return;
+  if (!batchItems.length) {
+    card.style.display = 'none';
+    box.innerHTML = '';
+    return;
+  }
+  const okCount = batchItems.filter(x => x.status === 'ok').length;
+  const doneCount = batchItems.filter(x => x.status === 'ok' || x.status === 'err').length;
+  if (ttl) ttl.textContent = '批量提取队列 (' + doneCount + ' / ' + batchItems.length + ' · 成功 ' + okCount + ')';
+  if (saveAll) {
+    const unsavedOk = batchItems.filter(x => x.status === 'ok' && !x.saved).length;
+    saveAll.style.display = okCount > 0 ? '' : 'none';
+    saveAll.disabled = batchSaving || unsavedOk === 0;
+    if (!batchSaving) saveAll.textContent = unsavedOk > 0 ? ('一键保存全部 (' + unsavedOk + ')') : '已全部保存 ✓';
+  }
+  box.innerHTML = batchItems.map((it, idx) => {
+    const cls = it.status === 'ok' ? 'ok' : (it.status === 'err' ? 'err' : '');
+    const stTxt = it.status === 'running' ? '正在解析…'
+      : it.status === 'ok' ? (it.saved ? '已保存到相册 ✓' : ('提取成功 · ' + (it.data.assets || []).length + ' 项'))
+      : it.status === 'err' ? ('失败: ' + (it.error || '未知错误'))
+      : '等待提取…';
+    const badge = it.data ? '<span class="badge ' + platBadge(it.data.platform) + '">' + esc(platName(it.data.platform)) + '</span>' : '';
+    const label = (it.data && it.data.title) ? it.data.title : it.url;
+    return '<div class="batch-row ' + cls + '">' +
+      '<div class="batch-main">' +
+      '<div class="batch-ttl">' + badge + esc(label) + '</div>' +
+      '<div class="batch-st ' + cls + '">' + esc(stTxt) + '</div>' +
+      '</div>' +
+      (it.status === 'ok' ? '<button type="button" class="sec" data-bview="' + idx + '">查看</button>' : '') +
+      (it.status === 'err' ? '<button type="button" class="sec" data-bretry="' + idx + '">重试</button>' : '') +
+      '</div>';
+  }).join('');
+  box.querySelectorAll('[data-bview]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const it = batchItems[Number(btn.dataset.bview)];
+      if (!it || !it.data) return;
+      currentJob = it.data;
+      currentJobUrl = it.url;
+      renderResult(it.data);
+      const rc = $('resCard');
+      if (rc) rc.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  });
+  box.querySelectorAll('[data-bretry]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const idx = Number(btn.dataset.bretry);
+      const it = batchItems[idx];
+      if (!it || busy) return;
+      it.status = 'running';
+      it.error = '';
+      renderBatchQueue();
+      try {
+        const pair = await fetchJsonWithRetry('/api/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input: it.raw || it.url })
+        }, 25000, 1);
+        if (pair.res.ok && pair.data && pair.data.ok) {
+          it.status = 'ok';
+          it.data = pair.data;
+          saveHistory(pair.data, it.url);
+        } else {
+          it.status = 'err';
+          it.error = (pair.data && pair.data.error) || ('HTTP ' + pair.res.status);
+        }
+      } catch (e) {
+        it.status = 'err';
+        it.error = e.message || '网络失败';
+      }
+      renderBatchQueue();
+    });
+  });
+  card.style.display = 'block';
+}
+
+if ($('batchCloseBtn')) {
+  $('batchCloseBtn').addEventListener('click', () => {
+    batchItems = [];
+    renderBatchQueue();
+  });
+}
+
+if ($('batchSaveAllBtn')) {
+  $('batchSaveAllBtn').addEventListener('click', async () => {
+    if (batchSaving) return;
+    const targets = batchItems.filter(x => x.status === 'ok' && x.data && !x.saved);
+    if (!targets.length) return;
+    batchSaving = true;
+    const btn = $('batchSaveAllBtn');
+    let savedJobs = 0;
+    let totalFiles = 0;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const it = targets[i];
+        if (btn) btn.textContent = '保存中 ' + (i + 1) + '/' + targets.length + '…';
+        setProgBar(true, ((i) / targets.length) * 100);
+        const startRes = await fetch('/api/save-async/' + encodeURIComponent(it.data.job_id), { method: 'POST', cache: 'no-store' });
+        const startData = await startRes.json();
+        if (!startRes.ok || !startData.ok || !startData.task_id) {
+          it.error = (startData && startData.error) || '保存失败';
+          continue;
+        }
+        while (true) {
+          await new Promise(r => setTimeout(r, 320));
+          const sp = await fetchJsonWithRetry('/api/save-status/' + encodeURIComponent(startData.task_id), {}, 6000, 1, true);
+          const st = sp.data || {};
+          if (st.status === 'running') continue;
+          if (st.status === 'done' && st.ok) {
+            it.saved = true;
+            savedJobs++;
+            totalFiles += Number(st.saved || 0);
+            markHistorySaved(it.url, st.saved);
+          }
+          break;
+        }
+        renderBatchQueue();
+      }
+      setProgBar(true, 100);
+      haptic('success');
+      showToast('批量保存完成：' + savedJobs + ' 组共 ' + totalFiles + ' 个文件');
+      setHint('批量队列已按顺序保存到相册，图片已自动连续编号。');
+    } catch (e) {
+      showErr('批量保存中断: ' + (e.message || e));
+    } finally {
+      batchSaving = false;
+      setProgBar(false);
+      renderBatchQueue();
+    }
+  });
+}
+
+async function runBatchExtract(entries) {
+  if (busy) return;
+  busy = true;
+  showErr('');
+  haptic('light');
+  $('goBtn').disabled = true;
+  $('goBtn').classList.add('loading');
+  if ($('goTxt')) $('goTxt').textContent = '批量解析中…';
+  batchItems = entries.slice(0, 12).map(e => ({ raw: e.raw, url: e.url, status: 'pending', data: null, error: '', saved: false }));
+  renderBatchQueue();
+  let firstSuccess = null;
+  try {
+    for (let i = 0; i < batchItems.length; i++) {
+      const it = batchItems[i];
+      it.status = 'running';
+      renderBatchQueue();
+      setProgBar(true, (i / batchItems.length) * 100);
+      setHint('正在批量提取第 ' + (i + 1) + ' / ' + batchItems.length + ' 条链接…');
+      try {
+        const pair = await fetchJsonWithRetry('/api/extract', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ input: it.raw })
+        }, 25000, 1);
+        if (pair.res.ok && pair.data && pair.data.ok) {
+          it.status = 'ok';
+          it.data = pair.data;
+          markOnline();
+          saveHistory(pair.data, it.url);
+          if (!firstSuccess) firstSuccess = it;
+        } else {
+          it.status = 'err';
+          it.error = (pair.data && pair.data.error) || ('HTTP ' + pair.res.status);
+        }
+      } catch (err) {
+        it.status = 'err';
+        it.error = (err && err.message) || '请求失败';
+      }
+      renderBatchQueue();
+    }
+    setProgBar(true, 100);
+    const okN = batchItems.filter(x => x.status === 'ok').length;
+    if (firstSuccess) {
+      currentJob = firstSuccess.data;
+      currentJobUrl = firstSuccess.url;
+      renderResult(firstSuccess.data);
+    }
+    haptic(okN > 0 ? 'success' : 'error');
+    setHint('批量提取结束：成功 ' + okN + ' / ' + batchItems.length + ' 条。点「一键保存全部」即可连续存入相册。');
+    showToast('批量提取完成 (' + okN + '/' + batchItems.length + ')');
+  } finally {
+    busy = false;
+    setProgBar(false);
+    $('goBtn').disabled = false;
+    $('goBtn').classList.remove('loading');
+    if ($('goTxt')) $('goTxt').textContent = '提取无水印';
+  }
+}
+
 async function runExtract(text) {
   const val = (text != null ? text : $('inp').value).trim();
   if (!val) { showErr('请先粘贴抖音、小红书、B站、X 或任意网页链接'); return; }
+  const multi = clientExtractBatchLines(val);
+  if (multi.length >= 2) {
+    await runBatchExtract(multi);
+    return;
+  }
   if (busy) return;
   busy = true;
   showErr('');
@@ -1120,7 +1502,8 @@ async function runExtract(text) {
     currentJob = d;
     markOnline();
     const found = clientExtractUrl(val);
-    saveHistory(d, (found && found.url) || val);
+    currentJobUrl = (found && found.url) || val;
+    saveHistory(d, currentJobUrl);
     if (skelCard) skelCard.classList.remove('show');
     renderResult(d);
     haptic('success');
@@ -1361,6 +1744,9 @@ function renderResult(d) {
   const meta = d.meta || {};
   const mpills = [];
   if (meta.quality) mpills.push('<span class="mpill">' + esc(meta.quality) + '</span>');
+  if (meta.stream_type === 'dash') mpills.push('<span class="mpill">DASH · 保存无损合流音画</span>');
+  if (meta.stream_type === 'hls') mpills.push('<span class="mpill">HLS · 保存自动转 MP4</span>');
+  if (meta.sniffed) mpills.push('<span class="mpill">WebView 嗅探</span>');
   if (meta.duration) mpills.push('<span class="mpill">' + esc(fmtDur(meta.duration)) + '</span>');
   if (meta.size_bytes) mpills.push('<span class="mpill">' + esc(fmtBytes(meta.size_bytes)) + '</span>');
   if (meta.cookie_upgrade_hint) mpills.push('<button type="button" class="mpill hi" id="biliUpgradeBtn">配置 Cookie 解锁 1080P</button>');
@@ -1392,11 +1778,21 @@ function renderResult(d) {
   }
 
   videos.forEach((v, idx) => {
+    const stype = v.stream_type || 'direct';
     const posterAttr = (v.thumb_url && v.thumb_url !== v.preview_url) ? ' poster="' + esc(v.thumb_url) + '"' : '';
     const dlLabel = videos.length > 1 ? ('下载视频 #' + (idx + 1)) : '下载最高画质视频';
-    html += '<div class="vbox"><video controls playsinline preload="metadata"' + posterAttr + ' src="' + esc(v.preview_url) + '" onerror="this.parentElement.classList.add(\'verr\')"></video>' +
-      '<div class="vnote">当前浏览器无法在线预览该视频编码，但仍可直接点上方「保存到相册」或下方下载按钮获取原文件。</div></div>' +
-      '<div class="acts"><a class="btn pri" href="' + esc(v.download_url) + '">' + dlLabel + '</a></div>';
+    if (stype === 'hls') {
+      html += '<div class="hls-card">' +
+        ((v.thumb_url && v.thumb_url !== v.preview_url) ? '<img src="' + esc(v.thumb_url) + '" alt="">' : '') +
+        '<div class="hls-note">已识别 HLS (.m3u8) 流媒体视频：点击「保存到相册」将并发拉取全部分片并自动无损合成为标准 MP4。</div></div>';
+    } else if (stype === 'dash') {
+      html += '<div class="vbox"><video controls muted playsinline preload="metadata"' + posterAttr + ' src="' + esc(v.preview_url) + '" onerror="this.parentElement.classList.add(\'verr\')"></video>' +
+        '<div class="vnote" style="display:block">高清 DASH 音画分离流（在线预览暂静音），点上方「保存到相册」会自动无损合流成完整有声高清 MP4。</div></div>';
+    } else {
+      html += '<div class="vbox"><video controls playsinline preload="metadata"' + posterAttr + ' src="' + esc(v.preview_url) + '" onerror="this.parentElement.classList.add(\'verr\')"></video>' +
+        '<div class="vnote">当前浏览器无法在线预览该视频编码，但仍可直接点上方「保存到相册」或下方下载按钮获取原文件。</div></div>' +
+        '<div class="acts"><a class="btn pri" href="' + esc(v.download_url) + '">' + dlLabel + '</a></div>';
+    }
   });
 
   if (images.length || lives.length) {
@@ -1808,6 +2204,7 @@ function renderResult(d) {
       if (saveAllEl && btn !== saveAllEl) saveAllEl.textContent = '保存全部';
       if (dockSave && btn !== dockSave) dockSave.textContent = defaultDockSaveText();
       haptic(14);
+      markHistorySaved(currentJobUrl, res.saved);
       const szNote = res.bytes_done ? ('（共 ' + fmtBytes(res.bytes_done) + '）') : '';
       setHint('已直接保存到 ' + res.dir + szNote + ' 并触发相册刷新。');
       showToast('已存进相册 (' + res.saved + '/' + res.total + ')');
@@ -2101,6 +2498,15 @@ async function refreshCfgStatus(fast = false) {
       if ($('nextSeqSt')) $('nextSeqSt').textContent = '下一张 ' + seqStr;
       if ($('nextSeqInp') && !$('nextSeqInp').value) $('nextSeqInp').placeholder = seqStr;
     }
+    if (c.build_info && $('verSummary')) {
+      const bi = c.build_info;
+      const coreV = bi.core_version || 'dev';
+      const apkV = bi.apk_version || '';
+      const hotTag = bi.is_hot_loaded ? ' · 已热更' : '';
+      $('verSummary').textContent = IS_NATIVE_APP && apkV && apkV !== coreV
+        ? ('壳 v' + apkV + ' / 核心 v' + coreV + hotTag)
+        : ('v' + coreV + hotTag);
+    }
     $('stopBtn').style.display = c.can_shutdown ? '' : 'none';
     manualStopped = false;
     markOnline();
@@ -2282,6 +2688,175 @@ $('clrCkBtn').addEventListener('click', async () => {
   setHint('已清空保存的 Cookie。');
   showToast('已清空 Cookie');
 });
+
+function showUpdateBanner(info) {
+  const banner = $('updBanner');
+  if (!banner || !info || !info.has_update) return;
+  pendingUpdateInfo = info;
+  const rem = info.remote || {};
+  const isCore = info.update_kind === 'core';
+  if ($('updTitle')) {
+    $('updTitle').textContent = isCore
+      ? ('发现核心热更新 v' + (rem.core_version || '') + '（' + (rem.core_size ? fmtBytes(rem.core_size) : '~80 KB') + ' · 免重装）')
+      : ('发现原生新版本 v' + (rem.apk_version || '') + (rem.apk_size ? (' · ' + fmtBytes(rem.apk_size)) : ''));
+  }
+  if ($('updSub')) {
+    $('updSub').textContent = rem.notes || (isCore ? '仅更新解析内核与界面，几秒自动生效。' : '包含底层升级，支持 App 内一键下载安装。');
+  }
+  if ($('updActBtn')) {
+    $('updActBtn').disabled = false;
+    $('updActBtn').textContent = isCore ? '立即热更新' : '一键更新 APK';
+  }
+  banner.classList.add('show');
+}
+
+async function checkUpdatesUI(manual = false) {
+  const btn = $('chkUpdBtn');
+  if (manual && btn) { btn.disabled = true; btn.textContent = '检查中…'; }
+  try {
+    const pair = await fetchJsonWithRetry('/api/update/check' + (manual ? '?force=1' : ''), {}, 12000, 0);
+    if (!pair.res.ok || !pair.data || !pair.data.ok) {
+      if (manual) showToast((pair.data && pair.data.error) || '检查更新失败，请检查网络');
+      return;
+    }
+    if (pair.data.has_update) {
+      showUpdateBanner(pair.data);
+      if (manual) {
+        closeCfg();
+        showToast('发现新版本，已显示在顶部');
+      }
+    } else if (manual) {
+      showToast('当前已是最新版本 ✓');
+    }
+  } catch (e) {
+    if (manual) showToast('检查更新超时，请稍后重试');
+  } finally {
+    if (manual && btn) { btn.disabled = false; btn.textContent = '检查更新'; }
+  }
+}
+
+window.__onNativeApkUpdateProgress = function(pct, done, total) {
+  const btn = $('updActBtn');
+  if (btn) btn.textContent = pct >= 0 ? ('下载中 ' + pct + '%') : ('下载中 ' + fmtBytes(done));
+  if ($('updSub')) {
+    $('updSub').textContent = total > 0 ? ('已下载 ' + fmtBytes(done) + ' / ' + fmtBytes(total)) : ('已下载 ' + fmtBytes(done));
+  }
+  setProgBar(true, pct >= 0 ? pct : undefined);
+};
+
+window.__onNativeApkUpdateDone = function(ok, msg) {
+  setProgBar(false);
+  const btn = $('updActBtn');
+  if (btn) { btn.disabled = false; btn.textContent = ok ? '重新拉起安装' : '重试更新'; }
+  if ($('updSub') && msg) $('updSub').textContent = msg;
+  showToast(msg || (ok ? '安装包已就绪' : '更新失败'));
+};
+
+if ($('updDismissBtn')) {
+  $('updDismissBtn').addEventListener('click', () => {
+    if ($('updBanner')) $('updBanner').classList.remove('show');
+  });
+}
+
+if ($('updActBtn')) {
+  $('updActBtn').addEventListener('click', async () => {
+    if (!pendingUpdateInfo) return;
+    const btn = $('updActBtn');
+    const rem = pendingUpdateInfo.remote || {};
+    if (pendingUpdateInfo.update_kind === 'core') {
+      btn.disabled = true;
+      btn.textContent = '正在热更新…';
+      setProgBar(true);
+      try {
+        const pair = await fetchJsonWithRetry('/api/update/apply-core', { method: 'POST' }, 30000, 0);
+        if (!pair.res.ok || !pair.data || !pair.data.ok) {
+          throw new Error((pair.data && pair.data.error) || '核心热更新失败');
+        }
+        haptic('success');
+        btn.textContent = '更新完成 ✓';
+        showToast('热更新完成，正在自动重启生效…');
+        setTimeout(() => {
+          if (IS_NATIVE_APP && typeof NATIVE.restartApp === 'function') NATIVE.restartApp();
+          else location.reload();
+        }, 650);
+      } catch (e) {
+        btn.disabled = false;
+        btn.textContent = '重试热更新';
+        showErr('热更新失败: ' + (e.message || e));
+      } finally {
+        setProgBar(false);
+      }
+    } else if (rem.apk_url) {
+      if (IS_NATIVE_APP && typeof NATIVE.startApkUpdate === 'function') {
+        btn.disabled = true;
+        btn.textContent = '准备下载…';
+        NATIVE.startApkUpdate(rem.apk_url, rem.apk_sha256 || '');
+      } else {
+        window.open(rem.apk_url, '_blank');
+      }
+    }
+  });
+}
+
+if ($('chkUpdBtn')) {
+  $('chkUpdBtn').addEventListener('click', () => checkUpdatesUI(true));
+}
+
+if ($('diagBtn')) {
+  $('diagBtn').addEventListener('click', async () => {
+    const btn = $('diagBtn');
+    const box = $('diagBox');
+    btn.disabled = true;
+    btn.textContent = '检测中…';
+    try {
+      const pair = await fetchJsonWithRetry('/api/diagnostics', {}, 15000, 0);
+      const d = pair.data || {};
+      if (!pair.res.ok || !d.ok) throw new Error(d.error || '诊断失败');
+      const pills = (d.probes || []).map(p =>
+        '<span class="dpill ' + (p.ok ? 'ok' : 'bad') + '">' +
+        (p.ok ? '● ' : '✕ ') + esc(p.name) + ' ' + (p.ok ? (p.ms + 'ms') : '超时') +
+        '</span>'
+      ).join('');
+      const metaLine = '网络模式: ' + (d.proxy ? ('代理 ' + d.proxy) : '直连') +
+        ' · 合成器: ' + (d.can_mux_av ? '就绪' : '无') +
+        ' · 嗅探: ' + (d.has_web_sniffer ? '就绪' : '仅静态') +
+        (d.cache_bytes ? (' · 缓存 ' + fmtBytes(d.cache_bytes)) : '');
+      if (box) {
+        box.innerHTML = '<div class="diag-grid">' + pills + '</div><div>' + esc(metaLine) + '</div>';
+        box.classList.add('show');
+      }
+    } catch (e) {
+      if (box) {
+        box.textContent = '网络自检失败: ' + (e.message || e);
+        box.classList.add('show');
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '网络自检';
+    }
+  });
+}
+
+if ($('clrCacheBtn')) {
+  $('clrCacheBtn').addEventListener('click', async () => {
+    const btn = $('clrCacheBtn');
+    btn.disabled = true;
+    try {
+      const pair = await fetchJsonWithRetry('/api/cache/clear', { method: 'POST' }, 8000, 0);
+      const freed = (pair.data && pair.data.freed_bytes) ? fmtBytes(pair.data.freed_bytes) : '0 B';
+      haptic('success');
+      showToast('已清理临时缓存（释放 ' + freed + '）');
+    } catch (e) {
+      showToast('清理缓存失败');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+if (IS_NATIVE_APP) {
+  setTimeout(() => { checkUpdatesUI(false); }, 3500);
+}
 </script>
 </body>
 </html>

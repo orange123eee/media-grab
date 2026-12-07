@@ -22,6 +22,8 @@ class MediaAsset:
     headers: Dict[str, str] = field(default_factory=dict)
     mobile: bool = False
     thumb_urls: List[str] = field(default_factory=list)
+    audio_urls: List[str] = field(default_factory=list)
+    stream_type: str = ""  # "" / "direct" | "dash" | "hls"
 
 
 @dataclass
