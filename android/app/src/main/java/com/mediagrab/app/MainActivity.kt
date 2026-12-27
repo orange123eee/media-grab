@@ -22,6 +22,7 @@ import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
 import android.webkit.JavascriptInterface
@@ -36,6 +37,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -67,6 +69,28 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPressedAt = 0L
     private var clipCheckRunnable: Runnable? = null
     private var splashPulseAnim: ObjectAnimator? = null
+
+    private val cookieLoginLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && result.data != null) {
+            val plat = result.data?.getStringExtra(CookieLoginActivity.EXTRA_PLATFORM).orEmpty()
+            val ck = result.data?.getStringExtra(CookieLoginActivity.EXTRA_COOKIE).orEmpty()
+            if (plat.isNotBlank() && ck.isNotBlank()) {
+                val qp = JSONObject.quote(plat)
+                val qc = JSONObject.quote(ck)
+                mainHandler.post {
+                    if (!isFinishing && !isDestroyed) {
+                        performNativeHaptic("success")
+                        webView.evaluateJavascript(
+                            "window.__onNativeCookieCaptured && window.__onNativeCookieCaptured($qp,$qc);",
+                            null
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     private val prefs by lazy { getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
 
@@ -668,6 +692,52 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun toast(msg: String) {
             mainHandler.post { showNativeToast(msg) }
+        }
+
+        @JavascriptInterface
+        fun setKeepAwake(enabled: Boolean) {
+            mainHandler.post {
+                try {
+                    if (enabled) {
+                        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    }
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openCookieLogin(platform: String) {
+            mainHandler.post {
+                try {
+                    val intent = Intent(this@MainActivity, CookieLoginActivity::class.java).apply {
+                        putExtra(CookieLoginActivity.EXTRA_PLATFORM, platform)
+                    }
+                    cookieLoginLauncher.launch(intent)
+                } catch (e: Exception) {
+                    showNativeToast("无法打开登录页: ${e.message ?: "未知错误"}")
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun openGallery() {
+            mainHandler.post {
+                val intents = listOf(
+                    Intent(Intent.ACTION_VIEW).apply { type = "image/*" },
+                    Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_APP_GALLERY) }
+                )
+                for (it in intents) {
+                    try {
+                        startActivity(it)
+                        return@post
+                    } catch (_: Exception) {
+                    }
+                }
+                showNativeToast("请直接打开系统相册查看 DCIM/MediaGrab")
+            }
         }
     }
 

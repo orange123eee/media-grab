@@ -41,12 +41,13 @@ def sync_proxy(http_proxy: str = "", https_proxy: str = "") -> None:
     cur = (hp, hsp)
     if cur != _LAST_PROXY:
         _LAST_PROXY = cur
-        try:
-            from media_grab.http_client import close_idle_connections
+        if _SERVER is not None:
+            try:
+                from media_grab.http_client import close_idle_connections
 
-            close_idle_connections()
-        except Exception:
-            pass
+                close_idle_connections()
+            except Exception:
+                pass
 
 
 def advance_image_seq(used_seq: int) -> int:
@@ -189,9 +190,11 @@ def start_server(
 
         active_hot = _prepare_hot_core(cfg_path, int(app_version_code or 0), int(native_shell_version or 1))
         if active_hot is not None:
+            _purge_media_grab_modules()
             hot_str = str(active_hot)
-            if hot_str not in sys.path:
-                sys.path.insert(0, hot_str)
+            if hot_str in sys.path:
+                sys.path.remove(hot_str)
+            sys.path.insert(0, hot_str)
             try:
                 srv, port, _state = _boot_media_grab(cfg_path, gallery_saver, native_muxer, web_sniffer)
                 _SERVER = srv
@@ -210,6 +213,7 @@ def start_server(
                 except Exception:
                     shutil.rmtree(active_hot, ignore_errors=True)
 
+        _purge_media_grab_modules()
         srv, port, _state = _boot_media_grab(cfg_path, gallery_saver, native_muxer, web_sniffer)
         _SERVER = srv
         _PORT = int(port)

@@ -86,25 +86,44 @@ def get_local_build_info(config_dir: Optional[Path] = None) -> Dict[str, Any]:
     return info
 
 
-def _fetch_bytes(url: str, timeout: int = 12, max_bytes: int = _MAX_CORE_ZIP_BYTES) -> bytes:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": DESKTOP_UA,
-            "Accept": "*/*",
-            "Cache-Control": "no-cache",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=timeout, context=_DEFAULT_SSL_CTX) as resp:
-        buf = bytearray()
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            buf.extend(chunk)
-            if len(buf) > max_bytes:
-                raise ValueError(f"更新包体积超限（超过 {max_bytes // (1024 * 1024)} MB）")
-        return bytes(buf)
+def _fetch_bytes(url: str, timeout: int = 12, max_bytes: int = _MAX_CORE_ZIP_BYTES, retries: int = 1) -> bytes:
+    last_exc: Optional[Exception] = None
+    attempts = max(1, 1 + int(retries))
+    for i in range(attempts):
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": DESKTOP_UA,
+                "Accept": "*/*",
+                "Cache-Control": "no-cache",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout, context=_DEFAULT_SSL_CTX) as resp:
+                buf = bytearray()
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > max_bytes:
+                        raise ValueError(f"更新包体积超限（超过 {max_bytes // (1024 * 1024)} MB）")
+                return bytes(buf)
+        except ValueError:
+            raise
+        except Exception as exc:
+            last_exc = exc
+            if i + 1 < attempts:
+                time.sleep(0.25)
+    raise last_exc or RuntimeError("下载更新失败")
+
+
+def _format_update_net_error(exc: Optional[Exception]) -> str:
+    msg = str(exc or "无法获取更新清单")
+    low = msg.lower()
+    if any(k in low for k in ("timed out", "timeout", "ssl", "eof", "reset", "refused", "urlopen", "name or service", "nodename")):
+        return f"连接 GitHub 更新源失败（如在国内网络，请检查代理/梯子是否开启）：{msg}"
+    return f"检查更新失败: {msg}"
 
 
 def fetch_update_manifest(timeout: int = 10) -> Dict[str, Any]:
@@ -114,13 +133,29 @@ def fetch_update_manifest(timeout: int = 10) -> Dict[str, Any]:
     last_err: Optional[Exception] = None
     for u in urls:
         try:
-            raw = _fetch_bytes(u, timeout=timeout, max_bytes=256 * 1024)
+            raw = _fetch_bytes(u, timeout=timeout, max_bytes=256 * 1024, retries=1)
             data = json.loads(raw.decode("utf-8"))
             if isinstance(data, dict) and ("core_code" in data or "apk_code" in data):
                 return data
         except Exception as exc:
             last_err = exc
-    raise RuntimeError(f"检查更新失败: {last_err or '无法获取更新清单'}")
+    raise RuntimeError(_format_update_net_error(last_err))
+
+
+def rollback_hot_core(config_dir: Optional[Path] = None) -> Dict[str, Any]:
+    """Remove active/pending hot-core bundles so the next restart uses the built-in APK core."""
+    cfg_dir = _resolve_config_dir(config_dir)
+    hot_root = cfg_dir / "hot_core"
+    removed = []
+    with _UPDATE_LOCK:
+        for name in ("active", "pending"):
+            target = hot_root / name
+            if target.exists():
+                shutil.rmtree(target, ignore_errors=True)
+                removed.append(name)
+        _LAST_CHECK_CACHE["ts"] = 0.0
+        _LAST_CHECK_CACHE["data"] = None
+    return {"ok": True, "removed": removed, "restart_required": bool(removed)}
 
 
 def classify_update(local: Dict[str, Any], remote: Dict[str, Any]) -> Dict[str, Any]:

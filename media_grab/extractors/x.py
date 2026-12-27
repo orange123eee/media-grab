@@ -694,6 +694,11 @@ def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
     if (saw_rich_mirror_tweet or (saw_tweet and not errors)):
         raise ExtractionError("该 X 推文中未检测到可提取的视频、GIF 或图片。")
     err_hint = errors[0] if errors else "接口未返回媒体数据"
+    low_err = err_hint.lower()
+    if any(k in low_err for k in ("timed out", "timeout", "ssl", "eof", "reset", "refused", "urlopen", "name or service", "nodename", "proxy", "tunnel")):
+        raise ExtractionError(
+            f"连接 X 服务超时或失败，请检查代理（梯子）是否开启或切换节点后重试（{err_hint}）。"
+        )
     raise ExtractionError(
         f"未能获取该 X 推文的视频或图片（可能为仅关注者可见、年龄受限、网络波动或已删除：{err_hint}）。"
     )

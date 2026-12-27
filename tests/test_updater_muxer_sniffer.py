@@ -19,7 +19,7 @@ from media_grab.extractors.bilibili import extract_bilibili, parse_bilibili_play
 from media_grab.extractors.generic import extract_generic
 from media_grab.hls import download_dash_to_mp4, download_hls_to_mp4, is_hls_url, parse_m3u8
 from media_grab.http_client import HttpError, HttpResponse
-from media_grab.updater import classify_update, install_core_bundle_bytes
+from media_grab.updater import classify_update, install_core_bundle_bytes, rollback_hot_core
 from media_grab.web import INDEX_HTML_BYTES, ReusableThreadingHTTPServer, WebAppState, make_handler
 
 
@@ -140,6 +140,31 @@ class DualTrackUpdaterTests(unittest.TestCase):
             active_after_apk = bridge_mod._prepare_hot_core(cfg, apk_code=110, native_shell=2)
             self.assertIsNone(active_after_apk)
             self.assertFalse((cfg / "hot_core" / "active").exists())
+
+            # 6. sync_proxy before start_server must NOT import media_grab prematurely
+            import sys
+            bridge_mod._SERVER = None
+            bridge_mod._LAST_PROXY = ("", "")
+            saved_mods = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "media_grab" or k.startswith("media_grab.")}
+            try:
+                bridge_mod.sync_proxy("http://127.0.0.1:7897", "http://127.0.0.1:7897")
+                self.assertNotIn("media_grab", sys.modules)
+            finally:
+                sys.modules.update(saved_mods)
+
+            # 7. rollback_hot_core clears pending & active cleanly
+            install_core_bundle_bytes(
+                good_zip,
+                expected_sha256=good_sha,
+                core_version="1.0.9",
+                core_code=109,
+                native_shell_version=2,
+                config_dir=cfg,
+            )
+            rb = rollback_hot_core(config_dir=cfg)
+            self.assertTrue(rb["ok"])
+            self.assertIn("pending", rb["removed"])
+            self.assertFalse((cfg / "hot_core" / "pending").exists())
 
 
 class HlsAndDashMuxTests(unittest.TestCase):
@@ -345,10 +370,27 @@ class DiagnosticsAndCacheApiTests(unittest.TestCase):
                         u = json.loads(r2.read().decode("utf-8"))
                 self.assertTrue(u["has_update"])
                 self.assertEqual(u["update_kind"], "core")
+
+                rb_req = urllib.request.Request(f"http://127.0.0.1:{port}/api/update/rollback", data=b"{}", method="POST")
+                with urllib.request.urlopen(rb_req, timeout=5) as r3:
+                    rb_data = json.loads(r3.read().decode("utf-8"))
+                self.assertTrue(rb_data["ok"])
             finally:
                 srv.shutdown()
                 srv.server_close()
                 t.join(timeout=2)
+
+        # X timeout/SSL error returns actionable proxy hint
+        from media_grab.extractors import ExtractionError
+        from media_grab.extractors.x import extract_x
+
+        class _TimeoutClient:
+            def get(self, url, **kwargs):
+                raise HttpError("timed out")
+
+        with self.assertRaises(ExtractionError) as xctx:
+            extract_x("https://x.com/alice/status/1234567890", _TimeoutClient(), Config())
+        self.assertIn("代理", str(xctx.exception))
 
         html = INDEX_HTML_BYTES.decode("utf-8")
         for token in (
@@ -356,11 +398,18 @@ class DiagnosticsAndCacheApiTests(unittest.TestCase):
             "updActBtn",
             "batchCard",
             "batchSaveAllBtn",
+            "batchRetryFailedBtn",
             "histTabs",
             "hist-saved",
             "chkUpdBtn",
             "diagBtn",
             "clrCacheBtn",
+            "rollbackHotBtn",
+            "openCookieLogin",
+            "__onNativeCookieCaptured",
+            "openGalHintBtn",
+            "setKeepAwake",
+            "diag-hint",
             "__onNativeApkUpdateProgress",
             "__onNativeApkUpdateDone",
         ):

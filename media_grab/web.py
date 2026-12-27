@@ -27,7 +27,7 @@ from .extractors import ExtractResult, ExtractionError, MediaAsset, extract
 from .hls import download_dash_to_mp4, download_hls_to_mp4, is_hls_url
 from .http_client import DESKTOP_UA, HttpClient, HttpError, _DEFAULT_SSL_CTX, close_idle_connections
 from .naming import allocate_image_stems, get_next_image_seq, set_next_image_seq
-from .updater import apply_core_update, check_for_updates, get_local_build_info
+from .updater import apply_core_update, check_for_updates, get_local_build_info, rollback_hot_core
 from .utils import dedupe_keep_order, extract_url, sanitize_filename
 
 _STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -559,10 +559,18 @@ def _run_network_diagnostics(state: "WebAppState") -> Dict[str, Any]:
         pass
 
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or os.environ.get("HTTP_PROXY") or ""
+    cn_ok = any(p["ok"] for p in results if p["key"] in ("douyin", "xhs", "bilibili"))
+    overseas_bad = [p["name"] for p in results if p["key"] in ("x", "github") and not p["ok"]]
+    hint = ""
+    if cn_ok and overseas_bad:
+        hint = f"国内平台正常，{' / '.join(overseas_bad)} 连接失败：请检查代理（梯子）是否开启或更换节点。"
+    elif not cn_ok and overseas_bad:
+        hint = "多个平台均无法连接，请检查手机网络或代理设置。"
     return {
         "ok": True,
         "probes": results,
         "proxy": proxy,
+        "hint": hint,
         "cache_bytes": cache_bytes,
         "can_mux_av": android.can_mux_av(),
         "has_web_sniffer": android.has_web_sniffer(),
@@ -1147,6 +1155,15 @@ def make_handler(state: WebAppState):
                     self._send_json(HTTPStatus.OK, res, close_conn=True)
                 except Exception as exc:
                     self._send_json(HTTPStatus.BAD_GATEWAY, {"ok": False, "error": str(exc)}, close_conn=True)
+                return
+
+            if path == "/api/update/rollback":
+                self._drain_body()
+                try:
+                    res = rollback_hot_core(config_dir=state.config_dir)
+                    self._send_json(HTTPStatus.OK, res, close_conn=True)
+                except Exception as exc:
+                    self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": str(exc)}, close_conn=True)
                 return
 
             if path == "/api/cache/clear":

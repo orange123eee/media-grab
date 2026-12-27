@@ -42,6 +42,37 @@ class AppUpdater(context: Context) {
             onFinished(false, "已拦截非官方来源的更新地址")
             return
         }
+        var lastErr: Exception? = null
+        for (attempt in 1..2) {
+            try {
+                downloadAndInstallApkOnce(apkUrl, expectedSha256, onProgress, onFinished)
+                return
+            } catch (e: Exception) {
+                lastErr = e
+                if (attempt == 1) {
+                    try {
+                        Thread.sleep(400L)
+                    } catch (_: InterruptedException) {
+                    }
+                }
+            }
+        }
+        val msg = lastErr?.message ?: "更新下载失败"
+        val low = msg.lowercase(Locale.ROOT)
+        val hint = if (low.contains("timeout") || low.contains("timed out") || low.contains("ssl") || low.contains("reset") || low.contains("connect")) {
+            "下载失败，请检查代理/梯子是否开启后重试：$msg"
+        } else {
+            msg
+        }
+        onFinished(false, hint)
+    }
+
+    private fun downloadAndInstallApkOnce(
+        apkUrl: String,
+        expectedSha256: String,
+        onProgress: (pct: Int, doneBytes: Long, totalBytes: Long) -> Unit,
+        onFinished: (ok: Boolean, message: String) -> Unit
+    ) {
         val updatesDir = File(appContext.cacheDir, "updates").apply { mkdirs() }
         val partFile = File(updatesDir, "MediaGrab-update.apk.part")
         val targetFile = File(updatesDir, "MediaGrab-update.apk")
@@ -120,7 +151,7 @@ class AppUpdater(context: Context) {
                 partFile.delete()
             } catch (_: Exception) {
             }
-            onFinished(false, e.message ?: "更新下载失败")
+            throw e
         } finally {
             try {
                 conn?.disconnect()

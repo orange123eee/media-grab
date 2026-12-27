@@ -16,7 +16,7 @@ android {
         targetSdk = 34
         versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
         versionName = (project.findProperty("versionName") as String?) ?: "1.0.0"
-        val nativeShellVer = (project.findProperty("nativeShellVersion") as String?)?.toIntOrNull() ?: 2
+        val nativeShellVer = (project.findProperty("nativeShellVersion") as String?)?.toIntOrNull() ?: 3
         buildConfigField("int", "NATIVE_SHELL_VERSION", "$nativeShellVer")
 
         ndk {

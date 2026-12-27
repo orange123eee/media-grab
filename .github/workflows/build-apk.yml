@@ -65,7 +65,7 @@ jobs:
           PY_BIN="$(which python3)"
           VCODE=$((100 + GITHUB_RUN_NUMBER))
           VNAME="1.0.${GITHUB_RUN_NUMBER}"
-          NATIVE_SHELL_VER=2
+          NATIVE_SHELL_VER=3
           python3 - "$VNAME" "$VCODE" "$NATIVE_SHELL_VER" "${GITHUB_SHA::7}" <<'PYEOF'
           import json, pathlib, sys
           vname, vcode, nshell, commit = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
@@ -124,7 +124,7 @@ jobs:
               "apk_url": f"{base}/MediaGrab-arm64-v8a.apk",
               "native_shell_version": nshell,
               "commit": commit,
-              "notes": f"v{vname}（支持核心免重装热更新、隐藏 WebView 嗅探、HLS/.m3u8 与 B站 DASH 4K 合流、批量队列与历史增强）",
+              "notes": f"v{vname}（修复代理模式下热更新生效、新增内置网页登录取 Cookie、代理异常智能提示、下载防息屏、一键打开相册与热更回滚）",
           }
           pathlib.Path("dist/update.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           print("CORE_BUNDLE:", len(core_bytes), "bytes | APK:", len(apk_bytes), "bytes")
