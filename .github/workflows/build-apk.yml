@@ -124,7 +124,7 @@ jobs:
               "apk_url": f"{base}/MediaGrab-arm64-v8a.apk",
               "native_shell_version": nshell,
               "commit": commit,
-              "notes": f"v{vname}（新增 Telegram 公开频道消息视频/图片/相册提取支持，支持 t.me / telegram.me / telegram.dog，可在 App 内热更新免重装）",
+              "notes": f"v{vname}（提取提速：Telegram 并发竞速、X/抖音并行超时收紧与 config.json 缓存加速、Telegram 禁止保存保护提示；支持免重装热更新）",
           }
           pathlib.Path("dist/update.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           print("CORE_BUNDLE:", len(core_bytes), "bytes | APK:", len(apk_bytes), "bytes")

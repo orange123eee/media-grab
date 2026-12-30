@@ -1,6 +1,7 @@
 """Telegram extractor: public channel/post videos, albums (grouped photos/videos), GIFs, and round videos."""
 
 import html as html_mod
+import queue
 import re
 import threading
 import time
@@ -289,6 +290,19 @@ def _is_too_big_video_notice(html: str) -> bool:
     )
 
 
+def _is_protected_content_notice(html: str) -> bool:
+    low = (html or "").lower()
+    return any(
+        tok in low
+        for tok in (
+            "saving content is not allowed",
+            "copying and forwarding",
+            "this content is restricted",
+            "restricted content",
+        )
+    )
+
+
 def _is_post_error(html: str) -> str:
     err_div = _extract_div_by_class(html, "tgme_widget_message_error")
     if err_div:
@@ -311,17 +325,19 @@ def parse_telegram_html(
     single_mode: bool = False,
 ) -> Tuple[Optional[ExtractResult], Dict[str, Any]]:
     """Parse Telegram embed or t.me/s/ HTML into (ExtractResult|None, diagnostics dict)."""
-    diag: Dict[str, Any] = {"error": "", "too_big": False, "has_media_wrap": False}
+    diag: Dict[str, Any] = {"error": "", "too_big": False, "protected": False, "has_media_wrap": False}
     if not html:
         return None, diag
 
-    block = _extract_post_block(html, username, post_id) if is_channel_view else _extract_post_block(html, username, post_id)
+    block = _extract_post_block(html, username, post_id)
     if not block:
         err_msg = _is_post_error(html)
         if err_msg:
             diag["error"] = err_msg
         if _is_too_big_video_notice(html):
             diag["too_big"] = True
+        if _is_protected_content_notice(html):
+            diag["protected"] = True
         return None, diag
 
     err_msg = _is_post_error(block)
@@ -343,6 +359,8 @@ def parse_telegram_html(
     cleaned = _strip_noise_blocks(block)
     if _is_too_big_video_notice(cleaned):
         diag["too_big"] = True
+    if _is_protected_content_notice(cleaned):
+        diag["protected"] = True
 
     found: List[Tuple[int, MediaAsset]] = []
     video_spans: List[Tuple[int, int]] = []
@@ -548,6 +566,26 @@ def _is_proxy_error(err_text: str) -> bool:
     return any(k in low for k in _PROXY_ERR_KEYWORDS)
 
 
+def _tg_get(client: HttpClient, url: str, timeout: int, retries: int = 0):
+    try:
+        return client.get(
+            url,
+            headers=TG_DL_HEADERS,
+            mobile=False,
+            follow_redirects=True,
+            timeout=timeout,
+            retries=retries,
+        )
+    except TypeError:
+        return client.get(
+            url,
+            headers=TG_DL_HEADERS,
+            mobile=False,
+            follow_redirects=True,
+            timeout=timeout,
+        )
+
+
 def extract_telegram(url: str, client: HttpClient, config: Config) -> ExtractResult:
     """Extract videos, GIFs, or photos from a public Telegram post URL."""
     info = parse_telegram_url(url)
@@ -562,7 +600,8 @@ def extract_telegram(url: str, client: HttpClient, config: Config) -> ExtractRes
         if cached is not None:
             return cached
 
-    timeout = max(8, min(int(getattr(config, "timeout", 25) or 25), 15))
+    fast_timeout = max(6, min(int(getattr(config, "timeout", 25) or 25), 9))
+    og_timeout = max(5, min(fast_timeout, 6))
     single_qs = "&single=1" if single_mode else ""
     embed_url = f"https://t.me/{username}/{post_id}?embed=1&mode=tme{single_qs}"
     channel_url = f"https://t.me/s/{username}/{post_id}"
@@ -570,48 +609,63 @@ def extract_telegram(url: str, client: HttpClient, config: Config) -> ExtractRes
 
     errors: List[str] = []
     saw_too_big = False
+    saw_protected = False
     saw_error_msg = ""
 
-    # 1. Embed page (cleanest single-message HTML with full grouped album + direct <video src>)
-    try:
-        resp = client.get(embed_url, headers=TG_DL_HEADERS, mobile=False, follow_redirects=True, timeout=timeout)
-        res, diag = parse_telegram_html(
+    def _fetch_and_parse(target_url: str, is_channel_view: bool):
+        resp = _tg_get(client, target_url, timeout=fast_timeout, retries=0)
+        return parse_telegram_html(
             resp.text(),
             username,
             post_id,
-            is_channel_view=False,
+            is_channel_view=is_channel_view,
             single_mode=single_mode,
         )
-        if res and res.assets:
-            if use_cache:
-                _put_cached_result(cache_key, res)
-            return res
-        saw_too_big = saw_too_big or bool(diag.get("too_big"))
-        if diag.get("error"):
-            saw_error_msg = str(diag["error"])
-    except Exception as exc:
-        errors.append(str(exc))
 
-    # 2. Channel web view fallback (t.me/s/<user>/<id>)
-    try:
-        resp_s = client.get(channel_url, headers=TG_DL_HEADERS, mobile=False, follow_redirects=True, timeout=timeout)
-        res_s, diag_s = parse_telegram_html(
-            resp_s.text(),
-            username,
-            post_id,
-            is_channel_view=True,
-            single_mode=single_mode,
+    if use_cache:
+        # Real network: race embed and t.me/s/ concurrently for sub-second first hit.
+        q: queue.Queue = queue.Queue()
+        legs = ((embed_url, False), (channel_url, True))
+        for t_url, is_ch in legs:
+            def _worker(u=t_url, ch=is_ch) -> None:
+                try:
+                    q.put((True, _fetch_and_parse(u, ch)))
+                except Exception as exc:
+                    q.put((False, str(exc)))
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        for _ in range(len(legs)):
+            ok, payload = q.get()
+            if not ok:
+                errors.append(str(payload))
+                continue
+            cand_res, cand_diag = payload
+            if cand_res and cand_res.assets:
+                _put_cached_result(cache_key, cand_res)
+                return cand_res
+            saw_too_big = saw_too_big or bool(cand_diag.get("too_big"))
+            saw_protected = saw_protected or bool(cand_diag.get("protected"))
+            if not saw_error_msg and cand_diag.get("error"):
+                saw_error_msg = str(cand_diag["error"])
+    else:
+        # Deterministic sequential order for unit tests / mock clients.
+        for t_url, is_ch in ((embed_url, False), (channel_url, True)):
+            try:
+                cand_res, cand_diag = _fetch_and_parse(t_url, is_ch)
+                if cand_res and cand_res.assets:
+                    return cand_res
+                saw_too_big = saw_too_big or bool(cand_diag.get("too_big"))
+                saw_protected = saw_protected or bool(cand_diag.get("protected"))
+                if not saw_error_msg and cand_diag.get("error"):
+                    saw_error_msg = str(cand_diag["error"])
+            except Exception as exc:
+                errors.append(str(exc))
+
+    if saw_protected:
+        raise ExtractionError(
+            "该 Telegram 频道/消息已开启「禁止保存/转发」保护，网页端不提供媒体直链，无法通过公开链接提取。"
         )
-        if res_s and res_s.assets:
-            if use_cache:
-                _put_cached_result(cache_key, res_s)
-            return res_s
-        saw_too_big = saw_too_big or bool(diag_s.get("too_big"))
-        if not saw_error_msg and diag_s.get("error"):
-            saw_error_msg = str(diag_s["error"])
-    except Exception as exc:
-        errors.append(str(exc))
-
     if saw_too_big:
         raise ExtractionError(
             "该 Telegram 消息的视频体积较大（超过网页端预览限制，Telegram 仅在客户端内提供下载），"
@@ -622,7 +676,7 @@ def extract_telegram(url: str, client: HttpClient, config: Config) -> ExtractRes
 
     # 3. Last-resort OpenGraph image fallback on https://t.me/<user>/<id>
     try:
-        resp_p = client.get(plain_url, headers=TG_DL_HEADERS, mobile=False, follow_redirects=True, timeout=timeout)
+        resp_p = _tg_get(client, plain_url, timeout=og_timeout, retries=0)
         res_p = _parse_og_fallback(resp_p.text(), username, post_id)
         if res_p and res_p.assets:
             if use_cache:
@@ -639,4 +693,4 @@ def extract_telegram(url: str, client: HttpClient, config: Config) -> ExtractRes
         raise ExtractionError("未能提取该 Telegram 评论中的媒体（评论区媒体受限或需要客户端查看）。")
     if errors:
         raise ExtractionError(f"未能获取该 Telegram 消息的视频或图片：{errors[0]}")
-    raise ExtractionError("该 Telegram 消息中未检测到可公开提取的视频或图片（可能为纯文字、私密频道或大文件）。")
+    raise ExtractionError("该 Telegram 消息中未检测到可公开提取的视频或图片（可能为纯文字、私密频道、禁止保存内容或大文件）。")

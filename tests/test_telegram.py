@@ -232,6 +232,66 @@ class TelegramExtractorTests(unittest.TestCase):
         for token in ("pc-tg", ".badge.tg", "act-tg", "telegram.me", "telegram.dog", "t.me"):
             self.assertIn(token, html)
 
+    def test_parallel_race_protected_notice_and_config_cache(self):
+        import tempfile
+        import time
+        from pathlib import Path
+        from unittest.mock import patch
+        from media_grab.config import load_config
+        from media_grab.http_client import HttpClient
+
+        # 1. Protected/no-forwards message gives clear Chinese explanation
+        prot_html = (
+            '<div class="tgme_widget_message" data-post="chan/77">'
+            '<div class="message_media_not_supported_label">Saving content is not allowed</div>'
+            '</div>'
+        )
+        c_prot = _FakeTgClient(
+            {
+                "https://t.me/chan/77?embed=1&mode=tme": prot_html,
+                "https://t.me/s/chan/77": prot_html,
+            }
+        )
+        with self.assertRaises(ExtractionError) as ctx_p:
+            extract_telegram("https://t.me/chan/77", c_prot, Config())
+        self.assertIn("禁止保存", str(ctx_p.exception))
+
+        # 2. Parallel race on real HttpClient returns fast winning leg immediately without waiting on slow leg
+        cfg = Config(timeout=25)
+        real_client = HttpClient(cfg)
+        fast_html = (
+            '<div class="tgme_widget_message" data-post="race/88">'
+            '<a class="tgme_widget_message_photo_wrap" style="background-image:url(\'https://cdn.telesco.pe/file/fast.jpg\')"></a>'
+            '</div>'
+        )
+
+        def fake_get(url, **kwargs):
+            if "?embed=1" in url:
+                time.sleep(0.35)
+                raise HttpError("slow embed")
+            return HttpResponse(200, url, {"content-type": "text/html"}, fast_html.encode("utf-8"))
+
+        t0 = time.monotonic()
+        with patch.object(real_client, "get", side_effect=fake_get):
+            r_fast = extract_telegram("https://t.me/race/88", real_client, cfg)
+        elapsed = time.monotonic() - t0
+        self.assertEqual(r_fast.assets[0].urls, ["https://cdn.telesco.pe/file/fast.jpg"])
+        self.assertLess(elapsed, 0.25)
+
+        # 3. load_config caches parsed Config and invalidates cleanly when config.json changes
+        with tempfile.TemporaryDirectory() as td:
+            cdir = Path(td)
+            c1 = load_config(cdir)
+            c2 = load_config(cdir)
+            self.assertIs(c1, c2)
+            # Modify config.json -> must invalidate cache and return updated value
+            cfg_file = cdir / "config.json"
+            raw = cfg_file.read_text(encoding="utf-8").replace('"bilibili_cookie": ""', '"bilibili_cookie": "SESSDATA=new"')
+            cfg_file.write_text(raw, encoding="utf-8")
+            c3 = load_config(cdir)
+            self.assertIsNot(c3, c2)
+            self.assertEqual(c3.bilibili_cookie, "SESSDATA=new")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

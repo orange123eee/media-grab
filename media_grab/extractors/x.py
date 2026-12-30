@@ -591,9 +591,30 @@ def _put_cached_result(status_id: str, res: ExtractResult) -> None:
             _RESULT_CACHE.pop(oldest, None)
 
 
+def _x_get_fast(client: HttpClient, url: str, headers: Dict[str, str], timeout: int):
+    try:
+        return client.get(
+            url,
+            headers=headers,
+            mobile=False,
+            follow_redirects=True,
+            timeout=timeout,
+            retries=0,
+        )
+    except TypeError:
+        return client.get(
+            url,
+            headers=headers,
+            mobile=False,
+            follow_redirects=True,
+            timeout=timeout,
+        )
+
+
 def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
     """Fetch X (Twitter) tweet metadata concurrently from public endpoints and extract media."""
-    api_timeout = min(max(10, int(config.timeout)), 12)
+    api_timeout = min(max(6, int(config.timeout)), 8)
+    fb_timeout = min(max(8, int(config.timeout)), 10)
     screen_name, status_id = _resolve_status_url(url, client, api_timeout)
     if not status_id:
         raise ExtractionError("未在链接里识别到 X 推文 ID（需要包含 /status/数字 的帖子链接）。")
@@ -618,52 +639,39 @@ def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
 
     def _call_synd() -> Optional[ExtractResult]:
         nonlocal saw_tweet
-        resp = client.get(
+        resp = _x_get_fast(
+            client,
             synd_url,
-            headers={
+            {
                 "Accept": "application/json",
                 "Referer": "https://platform.twitter.com/",
                 "Origin": "https://platform.twitter.com",
             },
-            mobile=False,
-            follow_redirects=True,
-            timeout=api_timeout,
+            api_timeout,
         )
         data = json.loads(resp.text())
         if isinstance(data, dict) and data.get("__typename") not in (None, "TweetTombstone"):
             saw_tweet = True
         return parse_syndication_tweet(data, status_id)
 
-    def _call_fx(target_url: str, use_browser_ua: bool = False) -> Optional[ExtractResult]:
+    def _call_fx(target_url: str, use_browser_ua: bool = False, req_timeout: int = api_timeout) -> Optional[ExtractResult]:
         nonlocal saw_tweet, saw_rich_mirror_tweet
         hdrs = {"Accept": "application/json"}
         if not use_browser_ua:
             hdrs["User-Agent"] = "media-grab/1.0 (+https://github.com/orange123eee/media-grab)"
-        resp = client.get(
-            target_url,
-            headers=hdrs,
-            mobile=False,
-            follow_redirects=True,
-            timeout=api_timeout,
-        )
+        resp = _x_get_fast(client, target_url, hdrs, req_timeout)
         data = json.loads(resp.text())
         if isinstance(data, dict) and isinstance(data.get("tweet"), dict):
             saw_tweet = True
             saw_rich_mirror_tweet = True
         return parse_fxtwitter_tweet(data, status_id)
 
-    def _call_vx(use_browser_ua: bool = False) -> Optional[ExtractResult]:
+    def _call_vx(use_browser_ua: bool = False, req_timeout: int = api_timeout) -> Optional[ExtractResult]:
         nonlocal saw_tweet, saw_rich_mirror_tweet
         hdrs = {"Accept": "application/json"}
         if not use_browser_ua:
             hdrs["User-Agent"] = "media-grab/1.0 (+https://github.com/orange123eee/media-grab)"
-        resp = client.get(
-            vx_url,
-            headers=hdrs,
-            mobile=False,
-            follow_redirects=True,
-            timeout=api_timeout,
-        )
+        resp = _x_get_fast(client, vx_url, hdrs, req_timeout)
         data = json.loads(resp.text())
         if isinstance(data, dict) and data.get("tweetID") and not data.get("error"):
             saw_tweet = True
@@ -680,10 +688,10 @@ def extract_x(url: str, client: HttpClient, config: Config) -> ExtractResult:
     # Note: syndication strips media on sensitive/age-restricted tweets, so if rich mirrors errored, still try fixupx!
     need_fallback = (not saw_tweet) or (bool(errors) and not saw_rich_mirror_tweet)
     if need_fallback:
-        fb_tasks: List[Any] = [lambda: _call_fx(fixup_url)]
+        fb_tasks: List[Any] = [lambda: _call_fx(fixup_url, req_timeout=fb_timeout)]
         if errors and not saw_rich_mirror_tweet and use_cache:
-            fb_tasks.append(lambda: _call_fx(fx_url, use_browser_ua=True))
-            fb_tasks.append(lambda: _call_vx(use_browser_ua=True))
+            fb_tasks.append(lambda: _call_fx(fx_url, use_browser_ua=True, req_timeout=fb_timeout))
+            fb_tasks.append(lambda: _call_vx(use_browser_ua=True, req_timeout=fb_timeout))
         res_fb, fb_errors = _run_parallel_first_hit(fb_tasks)
         errors.extend(fb_errors)
         if res_fb and res_fb.assets:

@@ -2,14 +2,18 @@
 
 import json
 import os
+import threading
 from dataclasses import dataclass, field
 from http.cookiejar import MozillaCookieJar
 from pathlib import Path
-from typing import Dict
+from typing import Any, Dict, Tuple
 
 
 DEFAULT_CONFIG_DIR = Path.home() / ".config" / "media-grab"
 DEFAULT_TERMUX_OUTPUT = Path.home() / "storage" / "shared" / "DCIM" / "MediaGrab"
+_COOKIE_FILENAMES = ("cookies.txt", "douyin_cookies.txt", "xhs_cookies.txt", "bilibili_cookies.txt")
+_CFG_CACHE_LOCK = threading.Lock()
+_CFG_CACHE: Dict[Tuple[str, str], Tuple[Tuple[Any, ...], "Config"]] = {}
 
 
 @dataclass
@@ -54,9 +58,31 @@ def _parse_netscape_cookies(path: Path) -> Dict[str, str]:
     return {dom: "; ".join(pairs) for dom, pairs in grouped.items()}
 
 
+def _config_fingerprint(cfg_dir: Path) -> Tuple[Any, ...]:
+    items = []
+    for name in ("config.json", *_COOKIE_FILENAMES):
+        fp = cfg_dir / name
+        try:
+            st = fp.stat()
+            items.append((name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            items.append((name, 0, -1))
+    return tuple(items)
+
+
 def load_config(config_dir: Path | None = None) -> Config:
-    """Load config.json (creating defaults if missing) and optional cookies.txt files."""
+    """Load config.json (creating defaults if missing) and optional cookies.txt files with mtime cache."""
     cfg_dir = config_dir or Path(os.environ.get("MEDIA_GRAB_CONFIG_DIR", str(DEFAULT_CONFIG_DIR)))
+    env_out = os.environ.get("MEDIA_GRAB_OUTPUT_DIR", "").strip()
+    cache_key = (str(cfg_dir), env_out)
+    fp = _config_fingerprint(cfg_dir)
+
+    if fp[0][2] >= 0:
+        with _CFG_CACHE_LOCK:
+            cached = _CFG_CACHE.get(cache_key)
+            if cached is not None and cached[0] == fp:
+                return cached[1]
+
     cfg_file = cfg_dir / "config.json"
 
     raw = {}
@@ -81,15 +107,14 @@ def load_config(config_dir: Path | None = None) -> Config:
         except OSError:
             pass
 
-    env_out = os.environ.get("MEDIA_GRAB_OUTPUT_DIR", "").strip()
     out_str = env_out or raw.get("output_dir") or str(_default_output_dir())
     out_dir = Path(os.path.expanduser(out_str))
 
     cookies_by_domain: Dict[str, str] = {}
-    for name in ("cookies.txt", "douyin_cookies.txt", "xhs_cookies.txt", "bilibili_cookies.txt"):
+    for name in _COOKIE_FILENAMES:
         cookies_by_domain.update(_parse_netscape_cookies(cfg_dir / name))
 
-    return Config(
+    cfg = Config(
         output_dir=out_dir,
         timeout=int(raw.get("timeout", 25)),
         max_workers=max(1, min(8, int(raw.get("max_workers", 4)))),
@@ -99,3 +124,8 @@ def load_config(config_dir: Path | None = None) -> Config:
         bilibili_cookie=str(raw.get("bilibili_cookie", "")).strip(),
         cookies_by_domain=cookies_by_domain,
     )
+    new_fp = _config_fingerprint(cfg_dir)
+    if new_fp[0][2] >= 0:
+        with _CFG_CACHE_LOCK:
+            _CFG_CACHE[cache_key] = (new_fp, cfg)
+    return cfg

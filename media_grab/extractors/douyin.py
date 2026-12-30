@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import queue
 import re
 import threading
 import time
@@ -522,36 +523,60 @@ def prewarm(config: Optional[Config] = None) -> None:
 
 
 def _fetch_aweme_from_feed(aweme_id: str, client: HttpClient) -> Optional[Dict[str, Any]]:
-    """Fetch exact matching aweme item from Douyin's mobile feed API (with iteminfo backup)."""
+    """Fetch exact matching aweme item from Douyin's mobile feed APIs (parallel on real HttpClient)."""
     target_id = str(aweme_id)
+
+    def _query_one(url: str, list_key: str) -> Optional[Dict[str, Any]]:
+        try:
+            resp = client.get(url, mobile=True, follow_redirects=True, timeout=7, retries=0)
+        except TypeError:
+            resp = client.get(url, mobile=True, follow_redirects=True)
+        payload = json.loads(resp.text())
+        items = payload.get(list_key) if isinstance(payload, dict) else None
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict) and str(item.get("aweme_id") or "") == target_id:
+                    return {"aweme_detail": item}
+        return None
+
+    if type(client) is HttpClient:
+        targets = [
+            *[(tpl.format(aweme_id=target_id), "aweme_list") for tpl in _DOUYIN_FEED_URLS],
+            (_DOUYIN_ITEMINFO_URL.format(aweme_id=target_id), "item_list"),
+        ]
+        q: queue.Queue = queue.Queue()
+        for url, list_key in targets:
+            def _worker(u=url, lk=list_key) -> None:
+                try:
+                    q.put(_query_one(u, lk))
+                except Exception as exc:
+                    logger.debug("douyin feed request failed url=%s: %s", u, exc)
+                    q.put(None)
+
+            threading.Thread(target=_worker, daemon=True).start()
+        for _ in range(len(targets)):
+            hit = q.get()
+            if hit:
+                return hit
+        return None
+
     for template in _DOUYIN_FEED_URLS:
         feed_url = template.format(aweme_id=target_id)
         try:
-            feed_resp = client.get(feed_url, mobile=True, follow_redirects=True)
-            payload = json.loads(feed_resp.text())
+            hit = _query_one(feed_url, "aweme_list")
+            if hit:
+                return hit
         except Exception as exc:
             logger.debug("douyin feed request failed url=%s: %s", feed_url, exc)
             continue
-        aweme_list = payload.get("aweme_list") if isinstance(payload, dict) else None
-        if not isinstance(aweme_list, list):
-            continue
-        for item in aweme_list:
-            if isinstance(item, dict) and str(item.get("aweme_id") or "") == target_id:
-                return {"aweme_detail": item}
 
     if isinstance(client, HttpClient):
         info_url = _DOUYIN_ITEMINFO_URL.format(aweme_id=target_id)
         try:
-            info_resp = client.get(info_url, mobile=True, follow_redirects=True)
-            payload = json.loads(info_resp.text())
+            return _query_one(info_url, "item_list")
         except Exception as exc:
             logger.debug("douyin iteminfo request failed url=%s: %s", info_url, exc)
             return None
-        item_list = payload.get("item_list") if isinstance(payload, dict) else None
-        if isinstance(item_list, list):
-            for item in item_list:
-                if isinstance(item, dict) and str(item.get("aweme_id") or "") == target_id:
-                    return {"aweme_detail": item}
     return None
 
 
