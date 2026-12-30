@@ -749,7 +749,8 @@ class MainActivity : AppCompatActivity() {
             "douyin.com", "iesdouyin.com",
             "xhslink.com", "xhslink.cn", "xiaohongshu.com",
             "b23.tv", "bilibili.com", "bili2233.cn",
-            "x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com", "fixupx.com", "t.co"
+            "x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com", "fixupx.com", "t.co",
+            "t.me", "telegram.me", "telegram.dog"
         )
     }
 }

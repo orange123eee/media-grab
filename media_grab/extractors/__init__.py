@@ -57,6 +57,10 @@ def extract(url: str, client: HttpClient, config: Config) -> ExtractResult:
         from .x import extract_x
 
         return extract_x(url, client, config)
+    if platform == "telegram":
+        from .telegram import extract_telegram
+
+        return extract_telegram(url, client, config)
     from .generic import extract_generic
 
     return extract_generic(url, client, config)

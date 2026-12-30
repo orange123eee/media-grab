@@ -519,6 +519,7 @@ def _run_network_diagnostics(state: "WebAppState") -> Dict[str, Any]:
         ("xhs", "小红书", "https://www.xiaohongshu.com/"),
         ("bilibili", "B站", "https://api.bilibili.com/x/web-interface/nav"),
         ("x", "X (Twitter)", "https://api.fxtwitter.com/"),
+        ("telegram", "Telegram", "https://t.me/"),
         ("github", "更新源", "https://github.com/orange123eee/media-grab"),
     )
 
@@ -560,7 +561,7 @@ def _run_network_diagnostics(state: "WebAppState") -> Dict[str, Any]:
 
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") or os.environ.get("HTTP_PROXY") or ""
     cn_ok = any(p["ok"] for p in results if p["key"] in ("douyin", "xhs", "bilibili"))
-    overseas_bad = [p["name"] for p in results if p["key"] in ("x", "github") and not p["ok"]]
+    overseas_bad = [p["name"] for p in results if p["key"] in ("x", "telegram", "github") and not p["ok"]]
     hint = ""
     if cn_ok and overseas_bad:
         hint = f"国内平台正常，{' / '.join(overseas_bad)} 连接失败：请检查代理（梯子）是否开启或更换节点。"

@@ -25,6 +25,9 @@ PRIORITY_HOSTS = (
     "vxtwitter.com",
     "fixupx.com",
     "t.co",
+    "t.me",
+    "telegram.me",
+    "telegram.dog",
 )
 
 
@@ -61,6 +64,8 @@ def detect_platform(url: str) -> Optional[str]:
         for d in ("x.com", "twitter.com", "t.co", "fxtwitter.com", "vxtwitter.com", "fixupx.com")
     ):
         return "x"
+    if any(host == d or host.endswith("." + d) for d in ("t.me", "telegram.me", "telegram.dog")):
+        return "telegram"
     return None
 
 

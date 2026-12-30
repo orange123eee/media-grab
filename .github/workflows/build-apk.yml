@@ -124,7 +124,7 @@ jobs:
               "apk_url": f"{base}/MediaGrab-arm64-v8a.apk",
               "native_shell_version": nshell,
               "commit": commit,
-              "notes": f"v{vname}（修复代理模式下热更新生效、新增内置网页登录取 Cookie、代理异常智能提示、下载防息屏、一键打开相册与热更回滚）",
+              "notes": f"v{vname}（新增 Telegram 公开频道消息视频/图片/相册提取支持，支持 t.me / telegram.me / telegram.dog，可在 App 内热更新免重装）",
           }
           pathlib.Path("dist/update.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           print("CORE_BUNDLE:", len(core_bytes), "bytes | APK:", len(apk_bytes), "bytes")
@@ -150,7 +150,7 @@ jobs:
           独立安卓 APK（arm64-v8a，内置 Python 引擎，无需安装 Termux 或 X浏览器）。
 
           - 构建提交: \`${GITHUB_SHA::7}\`
-          - 支持平台: 抖音 / 小红书 / B站（含分P）/ X / 通用网页
+          - 支持平台: 抖音 / 小红书 / B站（含分P）/ X / Telegram / 通用网页
           - 原生特性: 打开或切回 App 自动检测剪贴板新链接、支持系统「分享 → 无水印提取」、直接保存到相册 \`DCIM/MediaGrab\`
 
           直接下载下方 \`MediaGrab-arm64-v8a.apk\` 安装或覆盖更新即可。

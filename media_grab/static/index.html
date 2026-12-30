@@ -38,6 +38,7 @@
   body[data-plat="xhs"] { --plat-glow: rgba(255, 45, 85, 0.25); --plat-glow-2: rgba(255, 118, 138, 0.14); --plat-ring: rgba(255, 92, 122, 0.30); }
   body[data-plat="bili"] { --plat-glow: rgba(251, 114, 153, 0.26); --plat-glow-2: rgba(56, 189, 248, 0.14); --plat-ring: rgba(251, 114, 153, 0.30); }
   body[data-plat="x"] { --plat-glow: rgba(203, 213, 225, 0.20); --plat-glow-2: rgba(148, 163, 184, 0.12); --plat-ring: rgba(226, 232, 240, 0.26); }
+  body[data-plat="tg"] { --plat-glow: rgba(38, 165, 228, 0.26); --plat-glow-2: rgba(56, 189, 248, 0.14); --plat-ring: rgba(42, 171, 238, 0.30); }
   body[data-plat="web"] { --plat-glow: rgba(56, 189, 248, 0.24); --plat-glow-2: rgba(59, 130, 246, 0.15); --plat-ring: rgba(56, 189, 248, 0.28); }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   html, body { overscroll-behavior-y: contain; background: var(--bg); }
@@ -126,12 +127,13 @@
     content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .55;
     transition: transform .22s var(--ease-bounce), opacity .22s;
   }
-  .pchip.act-dy, .pchip.act-xhs, .pchip.act-bili, .pchip.act-x, .pchip.act-web { transform: translateY(-1px) scale(1.03); }
-  .pchip.act-dy::before, .pchip.act-xhs::before, .pchip.act-bili::before, .pchip.act-x::before, .pchip.act-web::before { opacity: 1; transform: scale(1.15); }
+  .pchip.act-dy, .pchip.act-xhs, .pchip.act-bili, .pchip.act-x, .pchip.act-tg, .pchip.act-web { transform: translateY(-1px) scale(1.03); }
+  .pchip.act-dy::before, .pchip.act-xhs::before, .pchip.act-bili::before, .pchip.act-x::before, .pchip.act-tg::before, .pchip.act-web::before { opacity: 1; transform: scale(1.15); }
   .pchip.act-dy { background: rgba(37, 244, 238, .15); border-color: rgba(37, 244, 238, .48); color: #84f7f3; box-shadow: 0 4px 14px -4px rgba(37, 244, 238, .35); }
   .pchip.act-xhs { background: rgba(255, 36, 66, .18); border-color: rgba(255, 107, 129, .52); color: #ff8598; box-shadow: 0 4px 14px -4px rgba(255, 36, 66, .35); }
   .pchip.act-bili { background: rgba(251, 114, 153, .18); border-color: rgba(251, 114, 153, .52); color: #ff94b2; box-shadow: 0 4px 14px -4px rgba(251, 114, 153, .38); }
   .pchip.act-x { background: rgba(255, 255, 255, .15); border-color: rgba(255, 255, 255, .44); color: #f8fafc; box-shadow: 0 4px 14px -4px rgba(255, 255, 255, .24); }
+  .pchip.act-tg { background: rgba(38, 165, 228, .20); border-color: rgba(42, 171, 238, .55); color: #7dd3fc; box-shadow: 0 4px 14px -4px rgba(38, 165, 228, .38); }
   .pchip.act-web { background: rgba(56, 189, 248, .16); border-color: rgba(56, 189, 248, .50); color: #7dd3fc; box-shadow: 0 4px 14px -4px rgba(56, 189, 248, .34); }
   .pnote { font-size: 11px; color: var(--muted); margin-left: auto; opacity: .78; letter-spacing: .2px; }
   textarea {
@@ -297,6 +299,7 @@
   .badge.dy { background: linear-gradient(135deg, rgba(37, 244, 238, .20), rgba(254, 44, 85, .20)); color: #7df5f0; }
   .badge.bili { background: rgba(251, 114, 153, .22); color: #ff94b3; }
   .badge.x { background: rgba(238, 242, 248, .14); color: #f1f5f9; border: 1px solid rgba(255,255,255,.18); }
+  .badge.tg { background: rgba(38, 165, 228, .22); color: #7dd3fc; }
   .badge.web { background: rgba(56, 189, 248, .18); color: #7dd3fc; }
   .title { font-weight: 600; font-size: 15.5px; line-height: 1.48; word-break: break-word; color: #f8fafc; }
   .author { font-size: 12.5px; color: var(--muted); margin-top: 5px; }
@@ -609,10 +612,11 @@
       <span class="pchip" id="pc-xhs">小红书</span>
       <span class="pchip" id="pc-bili">B站</span>
       <span class="pchip" id="pc-x">X (Twitter)</span>
+      <span class="pchip" id="pc-tg">Telegram</span>
       <span class="pchip" id="pc-web">通用网页</span>
       <span class="pnote">直链 · 原图 · 实况</span>
     </div>
-    <textarea id="inp" placeholder="粘贴抖音 / 小红书 / B站 / X 或任意网页视频链接（自动过滤口令，粘贴即解析）"></textarea>
+    <textarea id="inp" placeholder="粘贴抖音 / 小红书 / B站 / X / Telegram 或任意网页视频链接（自动过滤口令，粘贴即解析）"></textarea>
     <div class="detect" id="detectBar">
       <span class="detect-txt" id="detectTxt"></span>
       <button type="button" class="detect-btn" id="trimUrlBtn" style="display:none">仅留纯链接</button>
@@ -927,6 +931,7 @@ function platName(p) {
   if (p === 'xiaohongshu') return '小红书';
   if (p === 'bilibili') return 'B站';
   if (p === 'x') return 'X';
+  if (p === 'telegram') return 'Telegram';
   if (p === 'generic' || p === 'web') return '通用网页';
   return p || '网页';
 }
@@ -936,6 +941,7 @@ function platBadge(p) {
   if (p === 'douyin') return 'dy';
   if (p === 'bilibili') return 'bili';
   if (p === 'x') return 'x';
+  if (p === 'telegram') return 'tg';
   if (p === 'generic' || p === 'web') return 'web';
   return '';
 }
@@ -945,6 +951,7 @@ function platShortCode(p) {
   if (p === 'xiaohongshu') return 'xhs';
   if (p === 'bilibili') return 'bili';
   if (p === 'x') return 'x';
+  if (p === 'telegram') return 'tg';
   if (p === 'generic' || p === 'web') return 'web';
   return '';
 }
@@ -990,7 +997,7 @@ function clientExtractUrl(text) {
   const m = String(text || '').match(/https?:\/\/[A-Za-z0-9\-._~:\/?#[\]@!$&'()*+,;=%]+/g);
   if (!m) return null;
   const cleaned = m.map(u => u.replace(/[.,;:!?)"']+$/, '')).filter(Boolean);
-  const prio = ['douyin.com', 'iesdouyin.com', 'xhslink.com', 'xhslink.cn', 'xiaohongshu.com', 'b23.tv', 'bilibili.com', 'bili2233.cn', 'x.com', 'twitter.com', 'fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 't.co'];
+  const prio = ['douyin.com', 'iesdouyin.com', 'xhslink.com', 'xhslink.cn', 'xiaohongshu.com', 'b23.tv', 'bilibili.com', 'bili2233.cn', 'x.com', 'twitter.com', 'fxtwitter.com', 'vxtwitter.com', 'fixupx.com', 't.co', 't.me', 'telegram.me', 'telegram.dog'];
   for (const u of cleaned) {
     try {
       const h = new URL(u).hostname.toLowerCase();
@@ -1002,7 +1009,7 @@ function clientExtractUrl(text) {
 }
 
 function setPlatChip(code) {
-  ['dy', 'xhs', 'bili', 'x', 'web'].forEach(k => {
+  ['dy', 'xhs', 'bili', 'x', 'tg', 'web'].forEach(k => {
     const el = $('pc-' + k);
     if (!el) return;
     el.className = 'pchip' + (code === k ? ' act-' + k : '');
@@ -1060,6 +1067,7 @@ function updateDetectBar() {
   else if (found.host.includes('xhs') || found.host.includes('xiaohongshu')) { plat = '小红书'; chipCode = 'xhs'; }
   else if (found.host === 'b23.tv' || found.host.endsWith('.b23.tv') || found.host.includes('bilibili.com') || found.host.includes('bili2233.cn')) { plat = 'B站'; chipCode = 'bili'; }
   else if (found.host === 'x.com' || found.host.endsWith('.x.com') || found.host.includes('twitter') || found.host.includes('fixupx') || found.host === 't.co') { plat = 'X'; chipCode = 'x'; }
+  else if (found.host === 't.me' || found.host.endsWith('.t.me') || found.host === 'telegram.me' || found.host.endsWith('.telegram.me') || found.host === 'telegram.dog' || found.host.endsWith('.telegram.dog')) { plat = 'Telegram'; chipCode = 'tg'; }
   setPlatChip(chipCode);
   bar.className = 'detect show';
   const hasExtra = raw !== found.url;
@@ -1480,7 +1488,7 @@ async function runBatchExtract(entries) {
 
 async function runExtract(text) {
   const val = (text != null ? text : $('inp').value).trim();
-  if (!val) { showErr('请先粘贴抖音、小红书、B站、X 或任意网页链接'); return; }
+  if (!val) { showErr('请先粘贴抖音、小红书、B站、X、Telegram 或任意网页链接'); return; }
   const multi = clientExtractBatchLines(val);
   if (multi.length >= 2) {
     await runBatchExtract(multi);
